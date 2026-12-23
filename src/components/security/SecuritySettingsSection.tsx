@@ -5,7 +5,6 @@ import {
   KeyRound,
   Lock,
   LogOut,
-  ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -53,7 +52,7 @@ export function SecuritySettingsSection() {
     if (!security.appPinHash) {
       showToast({
         title: 'Set an App PIN first',
-        description: 'A 6-digit backup PIN is required before enabling biometric unlock.',
+        description: 'Set a 6-digit backup PIN before enabling biometric unlock.',
         variant: 'neutral',
       });
       return;
@@ -72,7 +71,7 @@ export function SecuritySettingsSection() {
         biometricCredentialId: res.credentialId,
       });
       showToast({
-        title: 'Biometric unlock ready',
+        title: 'Biometric unlock enabled',
         description: res.message,
         variant: 'sage',
       });
@@ -89,9 +88,9 @@ export function SecuritySettingsSection() {
     <Card padding="md" className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-warm)] pb-3.5">
         <div className="flex items-center gap-2.5">
-          <ShieldCheck className="h-4.5 w-4.5 text-[var(--sage-deep)]" />
-          <h2 className="font-editorial text-xl font-semibold text-[var(--text-strong)]">
-            Privacy &amp; security
+          <ShieldCheck className="h-4.5 w-4.5 text-[#762BEE]" />
+          <h2 className="font-editorial text-xl font-bold text-[var(--text-strong)]">
+            Privacy &amp; app lock
           </h2>
         </div>
         {security.appPinHash && (
@@ -101,48 +100,24 @@ export function SecuritySettingsSection() {
             onClick={lockAppNow}
             leftIcon={<Lock className="h-3.5 w-3.5" />}
           >
-            Lock app now
+            Lock now
           </Button>
         )}
-      </div>
-
-      {/* Clear Distinction: Client Privacy vs Server Security */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs leading-relaxed">
-        <div className="rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-subtle)]/55 p-3.5 space-y-1">
-          <p className="font-semibold text-[var(--text-strong)]">
-            Client-side privacy controls (Active)
-          </p>
-          <p className="text-[var(--text-secondary)]">
-            App PIN, Journal lock, inactivity lock, background lock, and local WebAuthn protect
-            casual screen privacy. PINs are PBKDF2-SHA256 hashed in memory; plaintext is never stored.
-          </p>
-        </div>
-
-        <div className="rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-subtle)]/55 p-3.5 space-y-1">
-          <p className="font-semibold text-[var(--text-strong)] flex items-center gap-1.5">
-            <ShieldAlert className="h-3.5 w-3.5 text-[var(--ochre-deep)]" />
-            <span>
-              Server-enforced security ({supabaseConfigured ? 'Configured' : 'Awaiting Phase 2'})
-            </span>
-          </p>
-          <p className="text-[var(--text-secondary)]">
-            Database row-level isolation, email/OAuth verification, and multi-device token revocation
-            activate once Supabase authentication is connected.
-          </p>
-        </div>
       </div>
 
       {/* Application 6-digit PIN */}
       <div className="rounded-2xl border border-[var(--border-warm)] p-4 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <KeyRound className="h-4 w-4 text-[var(--sage-deep)]" />
+            <KeyRound className="h-4 w-4 text-[#762BEE]" />
             <div>
-              <p className="text-sm font-medium text-[var(--text-strong)]">
+              <p className="text-sm font-semibold text-[var(--text-strong)]">
                 Application 6-digit PIN
               </p>
               <p className="text-xs text-[var(--text-secondary)]">
-                {security.appPinHash ? 'Active for this session' : 'Optional lock screen disabled'}
+                {security.appPinHash
+                  ? 'Active on this device across reloads'
+                  : 'Optional privacy lock disabled'}
               </p>
             </div>
           </div>
@@ -180,12 +155,12 @@ export function SecuritySettingsSection() {
         {/* Auto-lock & Background Lock */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[var(--border-warm)]">
           <label className="space-y-1 text-xs">
-            <span className="font-medium text-[var(--text-secondary)]">
+            <span className="font-semibold text-[var(--text-secondary)]">
               Auto-lock after inactivity
             </span>
             <select
               value={security.autoLockMinutes}
-              disabled={!security.appPinHash}
+              disabled={!security.appPinHash && !security.journalPinHash}
               onChange={(e) =>
                 updateSecurityPreferences({
                   autoLockMinutes: Number(e.target.value) as AutoLockMinutes,
@@ -201,17 +176,17 @@ export function SecuritySettingsSection() {
           </label>
 
           <label className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border-warm)] px-3.5 py-2 cursor-pointer">
-            <span className="text-xs font-medium text-[var(--text-strong)]">
-              Lock when returning from background
+            <span className="text-xs font-semibold text-[var(--text-strong)]">
+              Lock when switching tabs
             </span>
             <input
               type="checkbox"
-              disabled={!security.appPinHash}
+              disabled={!security.appPinHash && !security.journalPinHash}
               checked={security.lockOnBackground}
               onChange={(e) =>
                 updateSecurityPreferences({ lockOnBackground: e.target.checked })
               }
-              className="h-4 w-4 accent-[var(--sage-deep)] cursor-pointer disabled:opacity-50"
+              className="h-4 w-4 accent-[#762BEE] cursor-pointer disabled:opacity-50"
             />
           </label>
         </div>
@@ -219,13 +194,15 @@ export function SecuritySettingsSection() {
         {/* Biometric Unlock */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border-warm)]">
           <div className="flex items-start gap-2.5 min-w-0">
-            <Fingerprint className="h-4 w-4 shrink-0 text-[var(--sage-deep)] mt-0.5" />
+            <Fingerprint className="h-4 w-4 shrink-0 text-[#762BEE] mt-0.5" />
             <div className="min-w-0">
-              <p className="text-sm font-medium text-[var(--text-strong)]">Biometric unlock</p>
+              <p className="text-sm font-semibold text-[var(--text-strong)]">
+                Device biometric unlock
+              </p>
               <p className="text-xs text-[var(--text-secondary)]">
                 {biometricInfo?.platformAvailable
-                  ? 'Platform authenticator (Touch ID / Windows Hello) available.'
-                  : biometricInfo?.reason ?? 'Checking device WebAuthn support...'}
+                  ? 'Touch ID, Face ID, or Windows Hello is available on this device.'
+                  : biometricInfo?.reason ?? 'Checking device biometric support...'}
               </p>
             </div>
           </div>
@@ -244,15 +221,15 @@ export function SecuritySettingsSection() {
       {/* Separate Journal Privacy Lock */}
       <div className="rounded-2xl border border-[var(--border-warm)] p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-start gap-2.5">
-          <BookLock className="h-4 w-4 shrink-0 text-[var(--rose-deep)] mt-0.5" />
+          <BookLock className="h-4 w-4 shrink-0 text-[#FF686B] mt-0.5" />
           <div>
-            <p className="text-sm font-medium text-[var(--text-strong)]">
-              Separate journal privacy lock
+            <p className="text-sm font-semibold text-[var(--text-strong)]">
+              Private journal lock
             </p>
             <p className="text-xs text-[var(--text-secondary)]">
               {security.journalPinHash
-                ? 'Reflections require a separate 6-digit PIN when opened.'
-                : 'Shield personal journal entries with an independent PIN.'}
+                ? 'Reflections require your 6-digit diary PIN.'
+                : 'Shield your diary pages with a separate PIN.'}
             </p>
           </div>
         </div>
@@ -300,11 +277,11 @@ export function SecuritySettingsSection() {
       {/* Logout from all devices */}
       <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
         <div className="text-xs text-[var(--text-secondary)]">
-          <p className="font-medium text-[var(--text-strong)]">Session revocation</p>
+          <p className="font-semibold text-[var(--text-strong)]">Active sessions</p>
           <p>
             {supabaseConfigured
-              ? 'Signs out every authenticated session via Supabase.'
-              : 'Requires Phase 2 Supabase Auth for server-wide sign-out.'}
+              ? 'Sign out across every browser and device linked to your account.'
+              : 'Clears your local preview session on this browser.'}
           </p>
         </div>
         <Button
@@ -313,7 +290,7 @@ export function SecuritySettingsSection() {
           onClick={() => setLogoutAllOpen(true)}
           leftIcon={<LogOut className="h-3.5 w-3.5" />}
         >
-          Logout from all devices
+          Log out all devices
         </Button>
       </div>
 
@@ -328,7 +305,7 @@ export function SecuritySettingsSection() {
                 ? 'Remove journal PIN'
                 : pinDialog.mode === 'change'
                   ? 'Change journal PIN'
-                  : 'Set journal privacy PIN'
+                  : 'Set journal PIN'
               : pinDialog.mode === 'disable'
                 ? 'Disable app PIN'
                 : pinDialog.mode === 'change'
@@ -337,8 +314,8 @@ export function SecuritySettingsSection() {
           }
           subtitle={
             pinDialog.target === 'journal'
-              ? 'Protects access to your private reflections.'
-              : 'Protects access when Bloom locks or returns from background.'
+              ? 'Protects access to your diary reflections.'
+              : 'Protects Bloom whenever locked or reopened.'
           }
           existingPinHash={
             pinDialog.target === 'journal' ? security.journalPinHash : security.appPinHash
@@ -346,7 +323,7 @@ export function SecuritySettingsSection() {
           onSavePin={async (pin) => {
             if (pinDialog.target === 'journal') {
               await setJournalPin(pin);
-              showToast({ title: 'Journal privacy PIN saved', variant: 'sage' });
+              showToast({ title: 'Journal PIN saved', variant: 'sage' });
             } else {
               await setAppPin(pin);
               showToast({ title: 'Application PIN saved', variant: 'sage' });
@@ -370,8 +347,8 @@ export function SecuritySettingsSection() {
         title="Log out from all devices?"
         description={
           supabaseConfigured
-            ? 'This revokes your active Supabase sessions on every device.'
-            : 'In Phase 1 Demo Mode, this clears your local demo session and returns to the landing screen. Server-side multi-device sign-out activates in Phase 2.'
+            ? 'This signs out every active session linked to your account.'
+            : 'This clears your local preview session and returns home.'
         }
         confirmLabel="Sign out everywhere"
         onConfirm={async () => {

@@ -21,7 +21,16 @@ export const HABIT_CATEGORIES: HabitCategory[] = [
   'Custom',
 ];
 
-export type HabitColor = 'sage' | 'rose' | 'lavender' | 'ochre' | 'espresso';
+export type HabitColor =
+  | 'violet'
+  | 'coral'
+  | 'lavender'
+  | 'indigo'
+  | 'mint'
+  | 'sage'
+  | 'rose'
+  | 'ochre'
+  | 'espresso';
 
 export type HabitIconName =
   | 'Sprout'
@@ -66,6 +75,7 @@ export interface Habit {
   frequency: HabitFrequency;
   weekdays: Weekday[];
   timeOfDay: TimeOfDay;
+  scheduledTime?: string; // Optional HH:mm clock slot for timeline & Next Task
   startDate: string; // yyyy-MM-dd
   archived: boolean;
   archivedAt?: string; // yyyy-MM-dd
@@ -81,10 +91,13 @@ export interface HabitCompletion {
 }
 
 export type MoodType =
-  | 'Peaceful'
+  | 'Calm'
+  | 'Focused'
+  | 'Happy'
   | 'Grateful'
-  | 'Energized'
   | 'Reflective'
+  | 'Peaceful'
+  | 'Energized'
   | 'Tired'
   | 'Overwhelmed';
 
@@ -94,25 +107,76 @@ export const MOOD_OPTIONS: {
   description: string;
   accent: HabitColor;
 }[] = [
-  { value: 'Peaceful', label: 'Peaceful', description: 'Grounded and steady', accent: 'sage' },
-  { value: 'Grateful', label: 'Grateful', description: 'Warm and appreciative', accent: 'rose' },
-  { value: 'Energized', label: 'Energized', description: 'Focused and vibrant', accent: 'ochre' },
-  { value: 'Reflective', label: 'Reflective', description: 'Thoughtful and calm', accent: 'lavender' },
-  { value: 'Tired', label: 'Tired', description: 'Taking things gently', accent: 'espresso' },
-  { value: 'Overwhelmed', label: 'Overwhelmed', description: 'Needing soft pacing', accent: 'rose' },
+  { value: 'Calm', label: 'Calm', description: 'Steady, quiet and unhurried', accent: 'violet' },
+  { value: 'Focused', label: 'Focused', description: 'Locked in and flowing', accent: 'indigo' },
+  { value: 'Happy', label: 'Happy', description: 'Bright and uplifted', accent: 'coral' },
+  { value: 'Grateful', label: 'Grateful', description: 'Warm and appreciative', accent: 'lavender' },
+  { value: 'Reflective', label: 'Reflective', description: 'Thoughtful and introspective', accent: 'violet' },
+  { value: 'Tired', label: 'Tired', description: 'Taking things gently', accent: 'indigo' },
+  { value: 'Overwhelmed', label: 'Overwhelmed', description: 'Needing soft pacing', accent: 'coral' },
 ];
 
 export interface JournalEntry {
   id: string;
   date: string; // yyyy-MM-dd
+  title?: string;
   mood: MoodType;
   reflection: string;
   gratitude: string[];
+  achievements?: string[];
   createdAt: string;
   updatedAt: string;
 }
 
-export type ThemeId = 'linen' | 'sage' | 'rose';
+export type ThemeId = 'violet' | 'indigo' | 'sunset' | 'linen' | 'sage' | 'rose';
+
+export type WallpaperThemeId =
+  | 'sunset-dreams'
+  | 'rainy-tokyo'
+  | 'midnight-galaxy'
+  | 'winter-cabin'
+  | 'custom';
+
+export type WallpaperAnimationIntensity = 'off' | 'subtle' | 'vivid';
+export type WallpaperRotationMode = 'off' | 'hourly' | 'daily';
+
+export interface WallpaperPreferences {
+  activeWallpaperId: WallpaperThemeId;
+  focusWallpaperId: 'same' | WallpaperThemeId;
+  brightness: number; // 0.45 .. 1.25
+  blur: number; // 0 .. 16
+  animationIntensity: WallpaperAnimationIntensity;
+  motionEnabled: boolean;
+  autoRotate: WallpaperRotationMode;
+  lowPowerMode: boolean;
+  customWallpaperName?: string;
+  customWallpaperUrl?: string;
+}
+
+export type CompanionPosition = 'right' | 'left' | 'floating';
+
+export type CompanionPersonalityMode =
+  | 'strict-mentor'
+  | 'best-friend'
+  | 'calm-companion'
+  | 'adaptive';
+
+export type CompanionInteractionFrequency = 'quiet' | 'balanced' | 'lively';
+
+export type CompanionOutfitId =
+  | 'lavender-hoodie'
+  | 'starlight-cardigan'
+  | 'neon-cyber-jacket'
+  | 'winter-hearth-scarf';
+
+export interface CompanionSettings {
+  visible: boolean;
+  position: CompanionPosition;
+  variant: 'aoi-default';
+  personality?: CompanionPersonalityMode;
+  interactionFrequency?: CompanionInteractionFrequency;
+  outfitId?: CompanionOutfitId;
+}
 
 export type ReminderMode = 'gentle' | 'strict';
 export type AlarmSoundId = 'chime' | 'woodblock' | 'harp' | 'silent';
@@ -172,6 +236,8 @@ export interface UserProfile {
   reminderPersonality: ReminderPersonality;
   dashboardVisibility: DashboardVisibility;
   notifications: NotificationPreferences;
+  wallpaper: WallpaperPreferences;
+  companion: CompanionSettings;
 }
 
 export type CompanionState =
@@ -181,9 +247,19 @@ export type CompanionState =
   | 'waving'
   | 'happy-jump'
   | 'flower-celebration'
+  | 'celebrating'
   | 'sleeping'
   | 'encouraging'
   | 'reading'
+  | 'studying'
+  | 'coding'
+  | 'journaling'
+  | 'writing'
+  | 'stretching'
+  | 'listening'
+  | 'resting'
+  | 'playing-with-pet'
+  | 'pointing-watch'
   | 'sleepy'
   | 'playful';
 
@@ -194,6 +270,7 @@ export interface ActiveReminderAlert {
   scheduledTime: string;
   mode: ReminderMode;
   firedAt: number;
+  category?: HabitCategory;
 }
 
 export interface FocusSessionRecord {
@@ -203,6 +280,199 @@ export interface FocusSessionRecord {
   durationMinutes: number;
   startedAt: string;
   completedAt: string;
+}
+
+export type CalendarItemKind = 'task' | 'deadline' | 'event';
+export type CalendarEventColor = 'violet' | 'coral' | 'lavender' | 'indigo' | 'mint';
+
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  notes?: string;
+  date: string; // yyyy-MM-dd
+  startTime?: string; // HH:mm
+  endTime?: string; // HH:mm
+  kind: CalendarItemKind;
+  color: CalendarEventColor;
+  completed: boolean;
+  completedAt?: string;
+  linkedHabitId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CalendarEventDraft {
+  title: string;
+  notes?: string;
+  date: string;
+  startTime?: string;
+  endTime?: string;
+  kind: CalendarItemKind;
+  color: CalendarEventColor;
+  linkedHabitId?: string;
+}
+
+// ============================================================================
+// MY JOURNEY — GOALS, MILESTONES & SKILL PROGRESSION
+// ============================================================================
+
+export type SkillDomain =
+  | 'Academics'
+  | 'Engineering'
+  | 'Technology'
+  | 'Communication'
+  | 'Creativity'
+  | 'Discipline'
+  | 'Wellbeing'
+  | 'Entrepreneurship';
+
+export const SKILL_DOMAINS: SkillDomain[] = [
+  'Academics',
+  'Engineering',
+  'Technology',
+  'Communication',
+  'Creativity',
+  'Discipline',
+  'Wellbeing',
+  'Entrepreneurship',
+];
+
+export type GoalHorizon = 'long-term' | 'short-term';
+export type GoalPriority = 'high' | 'medium' | 'low';
+export type GoalStatus = 'active' | 'paused' | 'completed' | 'archived';
+
+export interface GoalMilestone {
+  id: string;
+  goalId: string;
+  title: string;
+  targetValue?: number;
+  completed: boolean;
+  completedAt?: string;
+  sortOrder: number;
+}
+
+export interface GoalProgressLogEntry {
+  id: string;
+  date: string; // yyyy-MM-dd
+  delta: number;
+  totalAfter: number;
+  note?: string;
+}
+
+export interface Goal {
+  id: string;
+  title: string;
+  description?: string;
+  horizon: GoalHorizon;
+  category: HabitCategory;
+  skillDomain: SkillDomain;
+  priority: GoalPriority;
+  status: GoalStatus;
+  deadline?: string; // yyyy-MM-dd
+  targetValue: number;
+  currentValue: number;
+  unit: string;
+  personalReward?: string;
+  linkedHabitIds: string[];
+  milestones: GoalMilestone[];
+  progressHistory: GoalProgressLogEntry[];
+  completedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GoalDraft {
+  title: string;
+  description?: string;
+  horizon: GoalHorizon;
+  category: HabitCategory;
+  skillDomain: SkillDomain;
+  priority: GoalPriority;
+  deadline?: string;
+  targetValue: number;
+  currentValue: number;
+  unit: string;
+  personalReward?: string;
+  linkedHabitIds: string[];
+  milestones: Array<{
+    id?: string;
+    title: string;
+    targetValue?: number;
+    completed?: boolean;
+  }>;
+}
+
+// ============================================================================
+// COMPANION PROGRESSION, XP LEDGER, VIRTUAL ROOM, PET & BREAK ROOM GAMES
+// ============================================================================
+
+export type XpSourceType =
+  | 'habit_completion'
+  | 'focus_session'
+  | 'journal_entry'
+  | 'milestone_completion'
+  | 'goal_completion';
+
+export interface XpEvent {
+  id: string;
+  sourceType: XpSourceType;
+  sourceKey: string;
+  xpAmount: number;
+  skillDomain: SkillDomain;
+  revoked: boolean;
+  createdAt: string;
+}
+
+export type RoomItemCategory =
+  | 'desk-tech'
+  | 'furniture'
+  | 'decor'
+  | 'lighting'
+  | 'pet'
+  | 'outfit';
+
+export interface PlacedRoomItem {
+  itemId: string;
+  xPct: number; // 4..94
+  yPct: number; // 18..90
+  scale?: number;
+}
+
+export type RoomLightingMode = 'auto' | 'day' | 'night';
+
+export type PetCoatId = 'lavender' | 'calico' | 'tuxedo' | 'cream';
+export type PetActivityState = 'sleeping' | 'walking' | 'playing' | 'sitting';
+
+export interface VirtualPetPreferences {
+  enabled: boolean;
+  name: string;
+  coat: PetCoatId;
+  collarColor: string;
+}
+
+export interface CompanionProgression {
+  totalXp: number;
+  level: number;
+  currentOutfitId: CompanionOutfitId;
+  currentActivity: CompanionState;
+  unlockedItemIds: string[];
+  unlockedAchievementKeys: string[];
+  skillXp: Record<SkillDomain, number>;
+  roomLayout: PlacedRoomItem[];
+  roomLighting: RoomLightingMode;
+  pet: VirtualPetPreferences;
+}
+
+export type BreakGameId = 'memory' | 'stroop' | 'sequence' | 'pattern';
+export type BreakGameDifficulty = 'easy' | 'medium' | 'hard';
+
+export interface GameScoreRecord {
+  id: string;
+  gameId: BreakGameId;
+  difficulty: BreakGameDifficulty;
+  score: number;
+  durationSec: number;
+  playedAt: string;
 }
 
 export type AppMode = 'unauthenticated' | 'demo' | 'authenticated';
@@ -220,6 +490,7 @@ export interface HabitDraft {
   frequency: HabitFrequency;
   weekdays: Weekday[];
   timeOfDay: TimeOfDay;
+  scheduledTime?: string;
   startDate: string;
   reminder?: HabitReminder;
 }
@@ -248,6 +519,15 @@ export interface CategoryBreakdownItem {
   scheduledCount: number;
   completedCount: number;
   completionRate: number;
+}
+
+export interface MonthStatistics {
+  totalScheduled: number;
+  totalCompleted: number;
+  completionRate: number;
+  perfectDays: number;
+  activeDaysCount: number;
+  bestStreakInMonth: number;
 }
 
 export interface ToastMessage {

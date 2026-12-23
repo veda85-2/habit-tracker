@@ -1,17 +1,21 @@
-import { useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   BookOpenText,
   CalendarDays,
   CheckSquare,
-  ChevronLeft,
-  ChevronRight,
+  ChevronDown,
+  Coffee,
+  Compass,
+  Headphones,
   Home,
+  LayoutGrid,
   Lock,
+  Settings,
+  Sparkles,
   Timer,
-  User,
 } from 'lucide-react';
-import { Link, NavLink, Outlet } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { BloomLogo } from '../components/botanical/BotanicalIllustrations';
 import { OfflineBanner } from '../components/pwa/OfflineBanner';
 import { ToastContainer } from '../components/ui/ToastContainer';
@@ -20,21 +24,28 @@ import { useAuth } from '../contexts/AuthContext';
 import { cn } from '../utils/cn';
 
 const PRIMARY_NAV_ITEMS = [
-  { to: '/dashboard', label: 'Home', icon: Home },
-  { to: '/calendar', label: 'Calendar', icon: CalendarDays },
+  { to: '/dashboard', label: 'Today', icon: Home },
+  { to: '/journey', label: 'Journey', icon: Compass },
   { to: '/focus', label: 'Focus', icon: Timer },
-  { to: '/analytics', label: 'Insights', icon: BarChart3 },
-  { to: '/settings', label: 'Profile', icon: User },
-];
-
-const SECONDARY_NAV_ITEMS = [
-  { to: '/habits', label: 'Habits', icon: CheckSquare },
+  { to: '/calendar', label: 'Calendar', icon: CalendarDays },
   { to: '/journal', label: 'Journal', icon: BookOpenText },
 ];
 
+const SECONDARY_NAV_ITEMS = [
+  { to: '/room', label: 'My Room', icon: Sparkles },
+  { to: '/break-room', label: 'Break Room', icon: Coffee },
+  { to: '/analytics', label: 'Insights', icon: BarChart3 },
+  { to: '/music', label: 'Music', icon: Headphones },
+  { to: '/habits', label: 'Habits', icon: CheckSquare },
+  { to: '/settings', label: 'Settings', icon: Settings },
+];
+
 export function AppLayout() {
-  const { sidebarCollapsed, setSidebarCollapsed, security, lockAppNow } = useApp();
-  const { isDemoMode, mode, enterDemoMode, supabaseConfigured } = useAuth();
+  const location = useLocation();
+  const { profile, companionProgression, security, lockAppNow } = useApp();
+  const { mode, enterDemoMode, supabaseConfigured } = useAuth();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!supabaseConfigured && mode === 'unauthenticated') {
@@ -42,178 +53,181 @@ export function AppLayout() {
     }
   }, [supabaseConfigured, mode, enterDemoMode]);
 
+  useEffect(() => {
+    setMoreOpen(false);
+  }, [location.pathname]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(e.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [moreOpen]);
+
+  const avatarInitial = (profile.preferredName?.trim().charAt(0) || 'B').toUpperCase();
+  const isFocusRoute = location.pathname.startsWith('/focus');
+  const isRoomRoute = location.pathname.startsWith('/room');
+  const isSecondaryActive = SECONDARY_NAV_ITEMS.some((i) =>
+    location.pathname.startsWith(i.to)
+  );
+
   return (
-    <div className="min-h-dvh bg-[var(--bg-canvas)] paper-grain flex flex-col">
+    <div className="min-h-dvh bg-[var(--bg-canvas)] flex flex-col">
       <OfflineBanner />
 
-      <div className="flex flex-1 min-w-0">
-        {/* Compact Collapsible Desktop Sidebar */}
-        <aside
-          aria-label="Primary navigation"
-          className={cn(
-            'hidden md:flex flex-col shrink-0 border-r border-[var(--border-warm)]/70 bg-[var(--bg-card)]/75 transition-all duration-200 sticky top-0 h-dvh z-30',
-            sidebarCollapsed ? 'w-[72px]' : 'w-56'
-          )}
-        >
-          <div
-            className={cn(
-              'flex items-center px-4 h-15',
-              sidebarCollapsed ? 'justify-center' : 'justify-between'
-            )}
+      {/* Top Navigation Shell (Hidden cleanly in immersive My Room mode) */}
+      {!isRoomRoute && (
+        <header className="sticky top-0 z-30 border-b border-[var(--border-warm)] bg-[var(--glass-surface)] backdrop-blur-md">
+        <div className="bloom-shell-frame flex h-14 sm:h-16 items-center justify-between gap-3">
+          {/* Left: Bloom Logo */}
+          <Link to="/dashboard" aria-label="Bloom Home" className="shrink-0">
+            <BloomLogo size="sm" />
+          </Link>
+
+          {/* Center Desktop Primary Navigation: Today | Journey | Focus | Calendar | Journal */}
+          <nav
+            aria-label="Primary navigation"
+            className="hidden md:flex items-center gap-1 rounded-full bg-[var(--bg-subtle)]/75 p-1"
           >
-            <Link to="/dashboard" aria-label="Bloom Home">
-              <BloomLogo collapsed={sidebarCollapsed} size="sm" />
-            </Link>
-            {!sidebarCollapsed && (
-              <button
-                type="button"
-                onClick={() => setSidebarCollapsed(true)}
-                aria-label="Collapse sidebar"
-                className="rounded-xl p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-strong)] cursor-pointer"
+            {PRIMARY_NAV_ITEMS.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                className={({ isActive }) =>
+                  cn(
+                    'rounded-full px-3.5 lg:px-4 py-1.5 text-sm font-semibold transition-all',
+                    isActive
+                      ? 'bg-[#762BEE] text-[#FFF9FC] shadow-[0_6px_16px_-6px_rgba(118,43,238,0.55)]'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-strong)]'
+                  )
+                }
               >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-
-          {sidebarCollapsed && (
-            <div className="flex justify-center pb-2">
-              <button
-                type="button"
-                onClick={() => setSidebarCollapsed(false)}
-                aria-label="Expand sidebar"
-                className="rounded-xl p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-strong)] cursor-pointer"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
-            </div>
-          )}
-
-          <nav className="flex-1 px-2.5 py-3 space-y-1 overflow-y-auto">
-            {PRIMARY_NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              return (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  title={sidebarCollapsed ? item.label : undefined}
-                  className={({ isActive }) =>
-                    cn(
-                      'flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors',
-                      sidebarCollapsed && 'justify-center px-0',
-                      isActive
-                        ? 'bg-[var(--sage-soft)] text-[var(--sage-deep)]'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-strong)]'
-                    )
-                  }
-                >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
-                </NavLink>
-              );
-            })}
-
-            <div className="my-3 border-t border-[var(--border-warm)]/60" />
-
-            {SECONDARY_NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              return (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  title={sidebarCollapsed ? item.label : undefined}
-                  className={({ isActive }) =>
-                    cn(
-                      'flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition-colors',
-                      sidebarCollapsed && 'justify-center px-0',
-                      isActive
-                        ? 'bg-[var(--rose-soft)] text-[var(--rose-deep)]'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-strong)]'
-                    )
-                  }
-                >
-                  <Icon className="h-4 w-4 shrink-0" />
-                  {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
-                </NavLink>
-              );
-            })}
+                {item.label}
+              </NavLink>
+            ))}
           </nav>
 
-          <div className="p-3 border-t border-[var(--border-warm)]/60 flex items-center justify-between gap-2">
-            {!sidebarCollapsed ? (
-              <span className="text-[11px] font-medium text-[var(--text-muted)] truncate">
-                {isDemoMode ? 'Demo Workspace' : 'Bloom'}
-              </span>
-            ) : (
-              <span className="mx-auto h-2 w-2 rounded-full bg-[var(--sage)]" title="Demo Workspace" />
-            )}
+          {/* Right: More Menu, Level Pill, App Lock, Avatar */}
+          <div className="flex items-center gap-2 shrink-0" ref={moreRef}>
+            <Link
+              to="/room"
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-full bg-[var(--violet-soft)] px-3 py-1 text-xs font-bold text-[#762BEE] hover:opacity-90 transition-opacity"
+              title="Open My Room"
+            >
+              <Sparkles className="h-3 w-3 text-[#FF686B]" />
+              <span>Lv.{companionProgression.level}</span>
+            </Link>
+
+            {/* Secondary Navigation ("More" Dropdown on Desktop + Mobile) */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setMoreOpen((v) => !v)}
+                aria-expanded={moreOpen}
+                aria-label="More pages menu"
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer',
+                  isSecondaryActive || moreOpen
+                    ? 'bg-[#762BEE] text-[#FFF9FC] shadow-[0_6px_16px_-6px_rgba(118,43,238,0.5)]'
+                    : 'bg-[var(--bg-subtle)]/80 text-[var(--text-secondary)] hover:text-[var(--text-strong)]'
+                )}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span>More</span>
+                <ChevronDown
+                  className={cn(
+                    'h-3.5 w-3.5 transition-transform',
+                    moreOpen && 'rotate-180'
+                  )}
+                />
+              </button>
+
+              {moreOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-56 rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-card)] p-2 shadow-[var(--shadow-editorial)] z-50 space-y-1"
+                >
+                  {SECONDARY_NAV_ITEMS.map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <NavLink
+                        key={item.to}
+                        to={item.to}
+                        role="menuitem"
+                        className={({ isActive }) =>
+                          cn(
+                            'flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs sm:text-sm font-semibold transition-colors',
+                            isActive
+                              ? 'bg-[#762BEE] text-[#FFF9FC]'
+                              : 'text-[var(--text-strong)] hover:bg-[var(--bg-subtle)]'
+                          )
+                        }
+                      >
+                        <Icon className="h-4 w-4 shrink-0" />
+                        <span>{item.label}</span>
+                      </NavLink>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
 
             {security.appPinHash && (
               <button
                 type="button"
                 onClick={lockAppNow}
-                title="Lock Bloom"
                 aria-label="Lock Bloom"
-                className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-strong)] cursor-pointer"
+                title="Lock Bloom"
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-strong)] transition-colors cursor-pointer"
               >
-                <Lock className="h-3.5 w-3.5" />
+                <Lock className="h-4 w-4" />
               </button>
             )}
+
+            <NavLink
+              to="/settings"
+              aria-label="Profile & Personalization"
+              title={`${profile.preferredName} · Settings & Wallpapers`}
+              className={({ isActive }) =>
+                cn(
+                  'flex h-9 w-9 items-center justify-center rounded-full bg-[#762BEE] text-sm font-bold text-[#FFF9FC] shadow-sm transition-transform hover:scale-105',
+                  isActive && 'ring-2 ring-[#FF686B] ring-offset-2 ring-offset-[var(--bg-canvas)]'
+                )
+              }
+            >
+              {avatarInitial}
+            </NavLink>
           </div>
-        </aside>
-
-        {/* Main Content Area */}
-        <div className="flex-1 min-w-0 flex flex-col">
-          {/* Minimal Mobile Top Bar */}
-          <header className="md:hidden sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-[var(--border-warm)]/70 bg-[var(--bg-canvas)]/92 backdrop-blur-xs px-3.5 h-13">
-            <Link to="/dashboard" aria-label="Bloom Home">
-              <BloomLogo size="sm" />
-            </Link>
-
-            <div className="flex items-center gap-1.5">
-              <Link
-                to="/habits"
-                aria-label="Habit studio"
-                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-warm)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-strong)]"
-              >
-                <CheckSquare className="h-3 w-3 text-[var(--sage-deep)]" />
-                <span>Habits</span>
-              </Link>
-              <Link
-                to="/journal"
-                aria-label="Open Journal"
-                className="inline-flex items-center gap-1 rounded-full border border-[var(--border-warm)] bg-[var(--bg-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-strong)]"
-              >
-                <BookOpenText className="h-3 w-3 text-[var(--rose-deep)]" />
-                <span>Journal</span>
-              </Link>
-              {security.appPinHash && (
-                <button
-                  type="button"
-                  onClick={lockAppNow}
-                  aria-label="Lock Bloom"
-                  className="rounded-full border border-[var(--border-warm)] bg-[var(--bg-card)] p-1.5 text-[var(--text-secondary)] cursor-pointer"
-                >
-                  <Lock className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
-          </header>
-
-          {/* Page Outlet */}
-          <main className="flex-1 min-w-0 px-4 py-5 sm:px-6 sm:py-7 lg:px-10 lg:py-8 pb-24 md:pb-10">
-            <div className="mx-auto w-full max-w-5xl min-w-0">
-              <Outlet />
-            </div>
-          </main>
         </div>
-      </div>
+      </header>
+      )}
 
-      {/* Mobile Bottom Navigation (Home, Calendar, Focus, Insights, Profile) */}
-      <nav
-        aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-[var(--border-warm)]/80 bg-[var(--bg-card)]/96 backdrop-blur-xs pb-[env(safe-area-inset-bottom)]"
+      {/* Main Content Area: Full Viewport on Room & Focus Modes; Balanced ~95% Desktop Container Elsewhere */}
+      <main
+        className={cn(
+          'flex-1 min-w-0',
+          isRoomRoute
+            ? 'w-full h-dvh overflow-hidden'
+            : isFocusRoute
+              ? 'w-full pb-[calc(4rem+env(safe-area-inset-bottom))] md:pb-0'
+              : 'py-5 sm:py-7 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-10'
+        )}
       >
+        <div className={cn('min-w-0', !isFocusRoute && !isRoomRoute && 'bloom-shell-frame', isRoomRoute && 'h-full w-full')}>
+          <Outlet />
+        </div>
+      </main>
+
+      {/* Mobile Primary 5-Tab Bottom Navigation (Hidden cleanly in immersive My Room mode) */}
+      {!isRoomRoute && (
+        <nav
+          aria-label="Mobile navigation"
+          className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-[var(--border-warm)] bg-[var(--glass-surface)] backdrop-blur-md pb-[env(safe-area-inset-bottom)]"
+        >
         <div className="grid grid-cols-5 h-15 px-1">
           {PRIMARY_NAV_ITEMS.map((item) => {
             const Icon = item.icon;
@@ -223,22 +237,34 @@ export function AppLayout() {
                 to={item.to}
                 className={({ isActive }) =>
                   cn(
-                    'flex flex-col items-center justify-center gap-1 rounded-xl my-1 transition-colors min-w-0',
+                    'flex flex-col items-center justify-center gap-1 rounded-2xl my-1 transition-colors min-w-0',
                     isActive
-                      ? 'text-[var(--sage-deep)] font-semibold'
+                      ? 'text-[var(--violet-deep)] font-bold'
                       : 'text-[var(--text-muted)] hover:text-[var(--text-strong)]'
                   )
                 }
               >
-                <Icon className="h-4.5 w-4.5 shrink-0" />
-                <span className="text-[10px] leading-none truncate max-w-full px-0.5">
-                  {item.label}
-                </span>
+                {({ isActive }) => (
+                  <>
+                    <span
+                      className={cn(
+                        'flex h-7 w-10 items-center justify-center rounded-full transition-colors',
+                        isActive && 'bg-[#762BEE]/14'
+                      )}
+                    >
+                      <Icon className="h-4.5 w-4.5 shrink-0" />
+                    </span>
+                    <span className="text-[10px] leading-none truncate max-w-full px-0.5">
+                      {item.label}
+                    </span>
+                  </>
+                )}
               </NavLink>
             );
           })}
         </div>
       </nav>
+      )}
 
       <ToastContainer />
     </div>

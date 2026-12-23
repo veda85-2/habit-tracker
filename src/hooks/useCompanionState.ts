@@ -6,7 +6,7 @@ interface UseCompanionStateParams {
   personality: ReminderPersonality;
   scheduledCount: number;
   completedCount: number;
-  companionBurst: 'waving' | 'happy-jump' | 'playful' | null;
+  companionBurst: 'waving' | 'happy-jump' | 'playful' | 'celebrating' | null;
   triggerPlayful: () => void;
   modeOverride?: CompanionState;
   inactivityTimeoutMs?: number;
@@ -49,7 +49,7 @@ export function useCompanionState({
   }, [inactivityTimeoutMs, modeOverride]);
 
   const hour = new Date().getHours();
-  const isNight = hour >= 21 || hour < 6;
+  const isNight = hour >= 22 || hour < 6;
 
   let state: CompanionState = 'idle';
   if (modeOverride) {
@@ -59,7 +59,7 @@ export function useCompanionState({
   } else if (isInactive) {
     state = 'sleeping';
   } else if (scheduledCount > 0 && completedCount === scheduledCount) {
-    state = 'flower-celebration';
+    state = 'celebrating';
   } else if (isNight) {
     state = 'sleepy';
   } else if (scheduledCount > 0 && completedCount < scheduledCount) {
@@ -92,33 +92,36 @@ function getCompanionCaption(
   switch (state) {
     case 'waving':
       return `${name} is happy to see you.`;
+    case 'celebrating':
     case 'happy-jump':
-      return personality === 'focused'
-        ? `${name}: Clean check-in.`
-        : `${name} did a happy hop!`;
     case 'flower-celebration':
-      return `${name} picked a blossom for your finished day.`;
+      return personality === 'focused'
+        ? `${name}: All clear.`
+        : `${name} is celebrating your progress!`;
     case 'sleeping':
       return `${name} is resting quietly. Tap to wake.`;
     case 'sleepy':
-      return `${name} is winding down for the night.`;
+      return `${name} is winding down for the evening.`;
+    case 'studying':
     case 'reading':
-      return `${name} is studying quietly beside you.`;
+    case 'writing':
+      return `${name} is studying alongside you.`;
+    case 'listening':
+      return `${name} is tuned into your study mix.`;
+    case 'pointing-watch':
+      return `${name} is nudging you on schedule.`;
     case 'playful':
       return personality === 'encouraging'
-        ? `${name}: One gentle step at a time!`
-        : `${name} wiggles an ear playfully.`;
+        ? `${name}: One small step at a time!`
+        : `${name} smiles back at you.`;
     case 'encouraging':
       if (personality === 'focused') {
-        return `${remaining} habit${remaining === 1 ? '' : 's'} remaining today.`;
+        return `${remaining} item${remaining === 1 ? '' : 's'} remaining today.`;
       }
       if (personality === 'encouraging') {
         return `${name} is cheering you on — ${remaining} step${remaining === 1 ? '' : 's'} left.`;
       }
-      return `${remaining} unhurried step${remaining === 1 ? '' : 's'} waiting today.`;
-    case 'ear-wiggle':
-    case 'blinking':
-    case 'idle':
+      return `${remaining} calm step${remaining === 1 ? '' : 's'} ahead today.`;
     default:
       return `${name} is keeping you calm company.`;
   }

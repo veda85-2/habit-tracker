@@ -23,9 +23,9 @@ export function ToastContainer() {
             className={cn(
               'pointer-events-auto flex items-start gap-3 rounded-2xl border px-4 py-3.5 shadow-[var(--shadow-editorial)] bg-[var(--bg-card)]',
               toast.variant === 'rose'
-                ? 'border-[#E6CBC6]'
+                ? 'border-[#FF686B]/35'
                 : toast.variant === 'sage'
-                  ? 'border-[#C8D3C3]'
+                  ? 'border-[#762BEE]/30'
                   : 'border-[var(--border-warm)]'
             )}
           >
@@ -33,8 +33,8 @@ export function ToastContainer() {
               className={cn(
                 'mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full',
                 toast.variant === 'rose'
-                  ? 'bg-[var(--rose-soft)] text-[var(--rose-deep)]'
-                  : 'bg-[var(--sage-soft)] text-[var(--sage-deep)]'
+                  ? 'bg-[var(--coral-soft)] text-[var(--coral-deep)]'
+                  : 'bg-[var(--violet-soft)] text-[var(--violet-deep)]'
               )}
             >
               {toast.variant === 'sage' ? (
@@ -44,7 +44,7 @@ export function ToastContainer() {
               )}
             </span>
             <div className="min-w-0 flex-1">
-              <p className="text-sm font-medium text-[var(--text-strong)]">{toast.title}</p>
+              <p className="text-sm font-semibold text-[var(--text-strong)]">{toast.title}</p>
               {toast.description && (
                 <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
                   {toast.description}
@@ -57,7 +57,7 @@ export function ToastContainer() {
                     toast.onAction?.();
                     dismissToast(toast.id);
                   }}
-                  className="mt-1.5 text-xs font-semibold text-[var(--sage-deep)] underline underline-offset-2 cursor-pointer"
+                  className="mt-1.5 text-xs font-semibold text-[#762BEE] underline underline-offset-2 cursor-pointer"
                 >
                   {toast.actionLabel}
                 </button>

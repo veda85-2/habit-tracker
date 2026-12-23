@@ -1,7 +1,17 @@
 import type { PostgrestError, SupabaseClient, User } from '@supabase/supabase-js';
 import type { JournalDraft } from './journalService';
-import { createEmptyUserProfile } from './workspaceDefaults';
+import { DEFAULT_WALLPAPER_PREFERENCES } from './wallpaperCatalog';
+import {
+  createEmptyUserProfile,
+  DEFAULT_COMPANION_SETTINGS,
+  normalizeThemeId,
+} from './workspaceDefaults';
 import type {
+  CalendarEvent,
+  CalendarEventColor,
+  CalendarEventDraft,
+  CalendarItemKind,
+  CompanionSettings,
   DashboardVisibility,
   FocusSessionRecord,
   Habit,
@@ -19,6 +29,7 @@ import type {
   ThemeId,
   TimeOfDay,
   UserProfile,
+  WallpaperPreferences,
   Weekday,
 } from '../types';
 
@@ -41,6 +52,8 @@ interface PreferencesRow {
   reminder_personality: ReminderPersonality;
   dashboard_visibility: Partial<DashboardVisibility> | null;
   notifications: Partial<NotificationPreferences> | null;
+  wallpaper_settings?: Partial<WallpaperPreferences> | null;
+  companion_settings?: Partial<CompanionSettings> | null;
 }
 
 interface HabitRow {
@@ -54,6 +67,7 @@ interface HabitRow {
   frequency: HabitFrequency;
   weekdays: number[];
   time_of_day: TimeOfDay;
+  scheduled_time?: string | null;
   start_date: string;
   archived: boolean;
   archived_at: string | null;
@@ -81,9 +95,11 @@ interface JournalRow {
   id: string;
   user_id: string;
   entry_date: string;
+  title?: string | null;
   mood: MoodType;
   reflection: string;
   gratitude: unknown;
+  achievements?: unknown;
   created_at: string;
   updated_at: string;
 }
@@ -96,6 +112,23 @@ interface FocusSessionRow {
   duration_minutes: number;
   started_at: string;
   completed_at: string;
+}
+
+interface CalendarEventRow {
+  id: string;
+  user_id: string;
+  title: string;
+  notes: string | null;
+  event_date: string;
+  start_time: string | null;
+  end_time: string | null;
+  kind: CalendarItemKind;
+  color: CalendarEventColor;
+  completed: boolean;
+  completed_at: string | null;
+  linked_habit_id: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export class SupabaseAuthExpiredError extends Error {
@@ -118,6 +151,23 @@ export function isAuthError(error: PostgrestError | Error | null | undefined): b
   );
 }
 
+function isMissingSchemaObjectError(error: PostgrestError | null | undefined): boolean {
+  if (!error) return false;
+  const code = String(error.code ?? '');
+  const msg = (error.message ?? '').toLowerCase();
+  return (
+    code === '42703' ||
+    code === '42P01' ||
+    code === 'PGRST204' ||
+    code === 'PGRST205' ||
+    code === '23514' ||
+    msg.includes('column') ||
+    msg.includes('relation') ||
+    msg.includes('schema cache') ||
+    msg.includes('check constraint')
+  );
+}
+
 function throwIfError(error: PostgrestError | null): void {
   if (!error) return;
   if (isAuthError(error)) {
@@ -136,7 +186,63 @@ function toWeekdays(value: number[] | null | undefined): Weekday[] {
   return value.filter((n): n is Weekday => Number.isInteger(n) && n >= 0 && n <= 6);
 }
 
-function mapHabit(row: HabitRow, reminder?: ReminderRow): Habit {
+// Local device fallback for optional redesign columns before the additive SQL migration is applied
+const EXTRA_PREF_CACHE_PREFIX = 'bloom_extra_prefs_v1_';
+const LOCAL_EVENTS_PREFIX = 'bloom_local_calendar_events_v1_';
+
+interface CachedExtraPrefs {
+  wallpaper?: WallpaperPreferences;
+  companion?: CompanionSettings;
+  theme?: ThemeId;
+  habitScheduledTimes?: Record<string, string>;
+}
+
+function readExtraPrefCache(userId: string): CachedExtraPrefs {
+  try {
+    const raw = window.localStorage.getItem(`${EXTRA_PREF_CACHE_PREFIX}${userId}`);
+    if (!raw) return {};
+    return JSON.parse(raw) as CachedExtraPrefs;
+  } catch {
+    return {};
+  }
+}
+
+function writeExtraPrefCache(userId: string, patch: Partial<CachedExtraPrefs>): void {
+  try {
+    const current = readExtraPrefCache(userId);
+    window.localStorage.setItem(
+      `${EXTRA_PREF_CACHE_PREFIX}${userId}`,
+      JSON.stringify({ ...current, ...patch })
+    );
+  } catch {
+    // Ignore storage restriction
+  }
+}
+
+function readLocalEvents(userId: string): CalendarEvent[] {
+  try {
+    const raw = window.localStorage.getItem(`${LOCAL_EVENTS_PREFIX}${userId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CalendarEvent[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalEvents(userId: string, events: CalendarEvent[]): void {
+  try {
+    window.localStorage.setItem(`${LOCAL_EVENTS_PREFIX}${userId}`, JSON.stringify(events));
+  } catch {
+    // Ignore
+  }
+}
+
+function mapHabit(
+  row: HabitRow,
+  reminder?: ReminderRow,
+  fallbackScheduledTime?: string
+): Habit {
   return {
     id: row.id,
     title: row.title,
@@ -147,6 +253,7 @@ function mapHabit(row: HabitRow, reminder?: ReminderRow): Habit {
     frequency: row.frequency,
     weekdays: toWeekdays(row.weekdays),
     timeOfDay: row.time_of_day,
+    scheduledTime: row.scheduled_time?.slice(0, 5) ?? fallbackScheduledTime,
     startDate: row.start_date,
     archived: row.archived,
     archivedAt: row.archived_at ?? undefined,
@@ -165,9 +272,11 @@ function mapJournal(row: JournalRow): JournalEntry {
   return {
     id: row.id,
     date: row.entry_date,
+    title: row.title ?? '',
     mood: row.mood,
     reflection: row.reflection,
     gratitude: toStringArray(row.gratitude),
+    achievements: toStringArray(row.achievements),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -184,12 +293,31 @@ function mapFocusSession(row: FocusSessionRow): FocusSessionRecord {
   };
 }
 
+function mapCalendarEvent(row: CalendarEventRow): CalendarEvent {
+  return {
+    id: row.id,
+    title: row.title,
+    notes: row.notes ?? undefined,
+    date: row.event_date,
+    startTime: row.start_time?.slice(0, 5) ?? undefined,
+    endTime: row.end_time?.slice(0, 5) ?? undefined,
+    kind: row.kind,
+    color: row.color,
+    completed: Boolean(row.completed),
+    completedAt: row.completed_at ?? undefined,
+    linkedHabitId: row.linked_habit_id ?? undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 export interface LoadedWorkspaceData {
   profile: UserProfile;
   habits: Habit[];
   completions: HabitCompletion[];
   journalEntries: JournalEntry[];
   focusSessions: FocusSessionRecord[];
+  calendarEvents: CalendarEvent[];
 }
 
 export async function fetchWorkspaceData(
@@ -204,6 +332,7 @@ export async function fetchWorkspaceData(
     completionsRes,
     journalRes,
     focusRes,
+    eventsRes,
   ] = await Promise.all([
     client.from('profiles').select('*').eq('id', user.id).maybeSingle(),
     client.from('user_preferences').select('*').eq('user_id', user.id).maybeSingle(),
@@ -229,6 +358,11 @@ export async function fetchWorkspaceData(
       .eq('user_id', user.id)
       .order('completed_at', { ascending: false })
       .limit(100),
+    client
+      .from('calendar_events')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('event_date', { ascending: true }),
   ]);
 
   throwIfError(profileRes.error);
@@ -238,6 +372,10 @@ export async function fetchWorkspaceData(
   throwIfError(completionsRes.error);
   throwIfError(journalRes.error);
   throwIfError(focusRes.error);
+
+  if (eventsRes.error && !isMissingSchemaObjectError(eventsRes.error)) {
+    throwIfError(eventsRes.error);
+  }
 
   const metaName =
     typeof user.user_metadata?.preferred_name === 'string'
@@ -276,20 +414,24 @@ export async function fetchWorkspaceData(
     prefRow = insertedPref as PreferencesRow;
   }
 
+  const extraCache = readExtraPrefCache(user.id);
   const baseProfile = createEmptyUserProfile(
     profileRow.email || user.email || '',
     profileRow.preferred_name || metaName,
     Boolean(profileRow.onboarding_completed)
   );
 
+  const remoteWallpaper = prefRow.wallpaper_settings ?? extraCache.wallpaper;
+  const remoteCompanion = prefRow.companion_settings ?? extraCache.companion;
+
   const profile: UserProfile = {
     ...baseProfile,
     bio: profileRow.bio ?? '',
     personalGoals: toStringArray(profileRow.personal_goals),
     focusCategories: toStringArray(profileRow.focus_categories) as HabitCategory[],
-    theme: prefRow.theme ?? baseProfile.theme,
+    theme: normalizeThemeId(extraCache.theme ?? prefRow.theme ?? baseProfile.theme),
     darkMode: Boolean(prefRow.dark_mode),
-    companionName: prefRow.companion_name || 'Miso',
+    companionName: prefRow.companion_name || baseProfile.companionName,
     animationsEnabled: prefRow.animations_enabled ?? true,
     reminderPersonality: prefRow.reminder_personality ?? 'gentle',
     dashboardVisibility: {
@@ -304,6 +446,14 @@ export async function fetchWorkspaceData(
         ...(prefRow.notifications?.quietHours ?? {}),
       },
     },
+    wallpaper: {
+      ...DEFAULT_WALLPAPER_PREFERENCES,
+      ...(remoteWallpaper ?? {}),
+    },
+    companion: {
+      ...DEFAULT_COMPANION_SETTINGS,
+      ...(remoteCompanion ?? {}),
+    },
   };
 
   const reminderByHabitId = new Map<string, ReminderRow>();
@@ -312,7 +462,7 @@ export async function fetchWorkspaceData(
   }
 
   const habits = ((habitsRes.data ?? []) as HabitRow[]).map((row) =>
-    mapHabit(row, reminderByHabitId.get(row.id))
+    mapHabit(row, reminderByHabitId.get(row.id), extraCache.habitScheduledTimes?.[row.id])
   );
 
   const completions: HabitCompletion[] = (
@@ -326,6 +476,9 @@ export async function fetchWorkspaceData(
 
   const journalEntries = ((journalRes.data ?? []) as JournalRow[]).map(mapJournal);
   const focusSessions = ((focusRes.data ?? []) as FocusSessionRow[]).map(mapFocusSession);
+  const calendarEvents = eventsRes.error
+    ? readLocalEvents(user.id)
+    : ((eventsRes.data ?? []) as CalendarEventRow[]).map(mapCalendarEvent);
 
   return {
     profile,
@@ -333,7 +486,28 @@ export async function fetchWorkspaceData(
     completions,
     journalEntries,
     focusSessions,
+    calendarEvents,
   };
+}
+
+function toLegacyDbTheme(theme: ThemeId): 'linen' | 'sage' | 'rose' {
+  if (theme === 'indigo' || theme === 'sage') return 'sage';
+  if (theme === 'sunset' || theme === 'rose') return 'rose';
+  return 'linen';
+}
+
+function toLegacyHabitColor(color: HabitColor): 'sage' | 'rose' | 'lavender' | 'ochre' | 'espresso' {
+  if (color === 'coral' || color === 'rose') return 'rose';
+  if (color === 'lavender') return 'lavender';
+  if (color === 'indigo' || color === 'espresso') return 'espresso';
+  return 'sage';
+}
+
+function toLegacyJournalMood(mood: MoodType): MoodType {
+  if (mood === 'Calm') return 'Peaceful';
+  if (mood === 'Focused') return 'Energized';
+  if (mood === 'Happy') return 'Grateful';
+  return mood;
 }
 
 export async function saveProfileAndPreferences(
@@ -341,40 +515,76 @@ export async function saveProfileAndPreferences(
   userId: string,
   profile: UserProfile
 ): Promise<void> {
-  const [profRes, prefRes] = await Promise.all([
-    client
-      .from('profiles')
-      .upsert(
-        {
-          id: userId,
-          preferred_name: profile.preferredName.trim().slice(0, 80) || 'Friend',
-          email: profile.email,
-          bio: profile.bio.slice(0, 500),
-          personal_goals: profile.personalGoals,
-          focus_categories: profile.focusCategories,
-          onboarding_completed: profile.onboardingCompleted,
-        },
-        { onConflict: 'id' }
-      ),
-    client
-      .from('user_preferences')
-      .upsert(
-        {
-          user_id: userId,
-          theme: profile.theme,
-          dark_mode: profile.darkMode,
-          companion_name: profile.companionName.trim().slice(0, 40) || 'Miso',
-          animations_enabled: profile.animationsEnabled,
-          reminder_personality: profile.reminderPersonality,
-          dashboard_visibility: profile.dashboardVisibility,
-          notifications: profile.notifications,
-        },
-        { onConflict: 'user_id' }
-      ),
-  ]);
+  // Never store large base64 custom wallpapers inside JSONB column; keep lightweight metadata
+  const sanitizedWallpaper: WallpaperPreferences = {
+    activeWallpaperId: profile.wallpaper.activeWallpaperId,
+    focusWallpaperId: profile.wallpaper.focusWallpaperId,
+    brightness: profile.wallpaper.brightness,
+    blur: profile.wallpaper.blur,
+    animationIntensity: profile.wallpaper.animationIntensity,
+    motionEnabled: profile.wallpaper.motionEnabled,
+    autoRotate: profile.wallpaper.autoRotate,
+    lowPowerMode: profile.wallpaper.lowPowerMode,
+    customWallpaperName: profile.wallpaper.customWallpaperName,
+  };
 
+  writeExtraPrefCache(userId, {
+    wallpaper: sanitizedWallpaper,
+    companion: profile.companion,
+    theme: profile.theme,
+  });
+
+  const profRes = await client.from('profiles').upsert(
+    {
+      id: userId,
+      preferred_name: profile.preferredName.trim().slice(0, 80) || 'Friend',
+      email: profile.email,
+      bio: profile.bio.slice(0, 500),
+      personal_goals: profile.personalGoals,
+      focus_categories: profile.focusCategories,
+      onboarding_completed: profile.onboardingCompleted,
+    },
+    { onConflict: 'id' }
+  );
   throwIfError(profRes.error);
-  throwIfError(prefRes.error);
+
+  const prefPayload = {
+    user_id: userId,
+    theme: profile.theme,
+    dark_mode: profile.darkMode,
+    companion_name: profile.companionName.trim().slice(0, 40) || 'Mira',
+    animations_enabled: profile.animationsEnabled,
+    reminder_personality: profile.reminderPersonality,
+    dashboard_visibility: profile.dashboardVisibility,
+    notifications: profile.notifications,
+    wallpaper_settings: sanitizedWallpaper,
+    companion_settings: profile.companion,
+  };
+
+  const { error: prefErr } = await client
+    .from('user_preferences')
+    .upsert(prefPayload, { onConflict: 'user_id' });
+
+  if (prefErr && isMissingSchemaObjectError(prefErr)) {
+    // Graceful compatibility if the additive anime migration has not been applied yet
+    const { error: legacyErr } = await client.from('user_preferences').upsert(
+      {
+        user_id: userId,
+        theme: toLegacyDbTheme(profile.theme),
+        dark_mode: profile.darkMode,
+        companion_name: profile.companionName.trim().slice(0, 40) || 'Mira',
+        animations_enabled: profile.animationsEnabled,
+        reminder_personality: profile.reminderPersonality,
+        dashboard_visibility: profile.dashboardVisibility,
+        notifications: profile.notifications,
+      },
+      { onConflict: 'user_id' }
+    );
+    throwIfError(legacyErr);
+    return;
+  }
+
+  throwIfError(prefErr);
 }
 
 export async function insertHabitRow(
@@ -387,26 +597,58 @@ export async function insertHabitRow(
       ? ([0, 1, 2, 3, 4, 5, 6] as Weekday[])
       : [...draft.weekdays];
 
-  const { data: inserted, error } = await client
+  const basePayload = {
+    user_id: userId,
+    title: draft.title.trim().slice(0, 80),
+    description: draft.description?.trim().slice(0, 500) || null,
+    category: draft.category,
+    icon: draft.icon,
+    color: draft.color,
+    frequency: draft.frequency,
+    weekdays,
+    time_of_day: draft.timeOfDay,
+    scheduled_time: draft.scheduledTime || null,
+    start_date: draft.startDate,
+    archived: false,
+  };
+
+  let { data: inserted, error } = await client
     .from('habits')
-    .insert({
-      user_id: userId,
-      title: draft.title.trim().slice(0, 80),
-      description: draft.description?.trim().slice(0, 500) || null,
-      category: draft.category,
-      icon: draft.icon,
-      color: draft.color,
-      frequency: draft.frequency,
-      weekdays,
-      time_of_day: draft.timeOfDay,
-      start_date: draft.startDate,
-      archived: false,
-    })
+    .insert(basePayload)
     .select('*')
     .single();
 
+  if (error && isMissingSchemaObjectError(error)) {
+    const fallback = await client
+      .from('habits')
+      .insert({
+        user_id: userId,
+        title: basePayload.title,
+        description: basePayload.description,
+        category: basePayload.category,
+        icon: basePayload.icon,
+        color: toLegacyHabitColor(draft.color),
+        frequency: basePayload.frequency,
+        weekdays: basePayload.weekdays,
+        time_of_day: basePayload.time_of_day,
+        start_date: basePayload.start_date,
+        archived: false,
+      })
+      .select('*')
+      .single();
+    inserted = fallback.data;
+    error = fallback.error;
+  }
+
   throwIfError(error);
   const habitRow = inserted as HabitRow;
+
+  if (draft.scheduledTime) {
+    const prevTimes = readExtraPrefCache(userId).habitScheduledTimes ?? {};
+    writeExtraPrefCache(userId, {
+      habitScheduledTimes: { ...prevTimes, [habitRow.id]: draft.scheduledTime },
+    });
+  }
 
   let reminderRow: ReminderRow | undefined;
   if (draft.reminder) {
@@ -429,7 +671,7 @@ export async function insertHabitRow(
     reminderRow = remData as ReminderRow;
   }
 
-  return mapHabit(habitRow, reminderRow);
+  return mapHabit(habitRow, reminderRow, draft.scheduledTime);
 }
 
 export async function updateHabitRow(
@@ -443,7 +685,7 @@ export async function updateHabitRow(
       ? ([0, 1, 2, 3, 4, 5, 6] as Weekday[])
       : [...draft.weekdays];
 
-  const { data: updated, error } = await client
+  let { data: updated, error } = await client
     .from('habits')
     .update({
       title: draft.title.trim().slice(0, 80),
@@ -454,6 +696,7 @@ export async function updateHabitRow(
       frequency: draft.frequency,
       weekdays,
       time_of_day: draft.timeOfDay,
+      scheduled_time: draft.scheduledTime || null,
       start_date: draft.startDate,
     })
     .eq('id', habitId)
@@ -461,8 +704,38 @@ export async function updateHabitRow(
     .select('*')
     .single();
 
+  if (error && isMissingSchemaObjectError(error)) {
+    const fallback = await client
+      .from('habits')
+      .update({
+        title: draft.title.trim().slice(0, 80),
+        description: draft.description?.trim().slice(0, 500) || null,
+        category: draft.category,
+        icon: draft.icon,
+        color: toLegacyHabitColor(draft.color),
+        frequency: draft.frequency,
+        weekdays,
+        time_of_day: draft.timeOfDay,
+        start_date: draft.startDate,
+      })
+      .eq('id', habitId)
+      .eq('user_id', userId)
+      .select('*')
+      .single();
+    updated = fallback.data;
+    error = fallback.error;
+  }
+
   throwIfError(error);
   const habitRow = updated as HabitRow;
+
+  const prevTimes = readExtraPrefCache(userId).habitScheduledTimes ?? {};
+  writeExtraPrefCache(userId, {
+    habitScheduledTimes: {
+      ...prevTimes,
+      ...(draft.scheduledTime ? { [habitId]: draft.scheduledTime } : {}),
+    },
+  });
 
   let reminderRow: ReminderRow | undefined;
   if (draft.reminder) {
@@ -485,7 +758,7 @@ export async function updateHabitRow(
     reminderRow = remData as ReminderRow;
   }
 
-  return mapHabit(habitRow, reminderRow);
+  return mapHabit(habitRow, reminderRow, draft.scheduledTime);
 }
 
 export async function upsertHabitReminderRow(
@@ -556,7 +829,6 @@ export async function toggleHabitCompletionRow(
   shouldComplete: boolean
 ): Promise<HabitCompletion | null> {
   if (shouldComplete) {
-    // Upsert/ignoreDuplicates prevents duplicate completion errors while honoring UNIQUE(habit_id, completion_date)
     const { data, error } = await client
       .from('habit_completions')
       .upsert(
@@ -596,35 +868,66 @@ export async function upsertJournalEntryRow(
   editingId?: string
 ): Promise<JournalEntry> {
   const cleanedGratitude = draft.gratitude.map((g) => g.trim()).filter(Boolean);
+  const cleanedAchievements = (draft.achievements ?? []).map((a) => a.trim()).filter(Boolean);
+  const cleanedTitle = (draft.title ?? '').trim().slice(0, 160);
+
+  const extendedPayload = {
+    entry_date: draft.date,
+    title: cleanedTitle,
+    mood: draft.mood,
+    reflection: draft.reflection.trim().slice(0, 5000),
+    gratitude: cleanedGratitude,
+    achievements: cleanedAchievements,
+  };
+
+  const legacyPayload = {
+    entry_date: draft.date,
+    mood: toLegacyJournalMood(draft.mood),
+    reflection: draft.reflection.trim().slice(0, 5000),
+    gratitude: cleanedGratitude,
+  };
 
   if (editingId) {
-    const { data, error } = await client
+    let { data, error } = await client
       .from('journal_entries')
-      .update({
-        entry_date: draft.date,
-        mood: draft.mood,
-        reflection: draft.reflection.trim().slice(0, 5000),
-        gratitude: cleanedGratitude,
-      })
+      .update(extendedPayload)
       .eq('id', editingId)
       .eq('user_id', userId)
       .select('*')
       .single();
+
+    if (error && isMissingSchemaObjectError(error)) {
+      const fallback = await client
+        .from('journal_entries')
+        .update(legacyPayload)
+        .eq('id', editingId)
+        .eq('user_id', userId)
+        .select('*')
+        .single();
+      data = fallback.data;
+      error = fallback.error;
+    }
+
     throwIfError(error);
     return mapJournal(data as JournalRow);
   }
 
-  const { data, error } = await client
+  let { data, error } = await client
     .from('journal_entries')
-    .insert({
-      user_id: userId,
-      entry_date: draft.date,
-      mood: draft.mood,
-      reflection: draft.reflection.trim().slice(0, 5000),
-      gratitude: cleanedGratitude,
-    })
+    .insert({ user_id: userId, ...extendedPayload })
     .select('*')
     .single();
+
+  if (error && isMissingSchemaObjectError(error)) {
+    const fallback = await client
+      .from('journal_entries')
+      .insert({ user_id: userId, ...legacyPayload })
+      .select('*')
+      .single();
+    data = fallback.data;
+    error = fallback.error;
+  }
+
   throwIfError(error);
   return mapJournal(data as JournalRow);
 }
@@ -663,11 +966,138 @@ export async function insertFocusSessionRow(
   return mapFocusSession(data as FocusSessionRow);
 }
 
+export async function upsertCalendarEventRow(
+  client: SupabaseClient,
+  userId: string,
+  draft: CalendarEventDraft,
+  editingId?: string
+): Promise<CalendarEvent> {
+  const payload = {
+    user_id: userId,
+    title: draft.title.trim().slice(0, 120),
+    notes: draft.notes?.trim().slice(0, 1000) || null,
+    event_date: draft.date,
+    start_time: draft.startTime || null,
+    end_time: draft.endTime || null,
+    kind: draft.kind,
+    color: draft.color,
+    linked_habit_id: draft.linkedHabitId || null,
+  };
+
+  const query = editingId
+    ? client
+        .from('calendar_events')
+        .update(payload)
+        .eq('id', editingId)
+        .eq('user_id', userId)
+        .select('*')
+        .single()
+    : client.from('calendar_events').insert(payload).select('*').single();
+
+  const { data, error } = await query;
+  if (error && isMissingSchemaObjectError(error)) {
+    const now = new Date().toISOString();
+    const current = readLocalEvents(userId);
+    const saved: CalendarEvent = editingId
+      ? {
+          ...(current.find((e) => e.id === editingId) ?? {
+            id: editingId,
+            completed: false,
+            createdAt: now,
+          }),
+          title: payload.title,
+          notes: payload.notes ?? undefined,
+          date: payload.event_date,
+          startTime: payload.start_time ?? undefined,
+          endTime: payload.end_time ?? undefined,
+          kind: payload.kind,
+          color: payload.color,
+          linkedHabitId: payload.linked_habit_id ?? undefined,
+          updatedAt: now,
+        }
+      : {
+          id: `evt-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: payload.title,
+          notes: payload.notes ?? undefined,
+          date: payload.event_date,
+          startTime: payload.start_time ?? undefined,
+          endTime: payload.end_time ?? undefined,
+          kind: payload.kind,
+          color: payload.color,
+          completed: false,
+          linkedHabitId: payload.linked_habit_id ?? undefined,
+          createdAt: now,
+          updatedAt: now,
+        };
+    const next = editingId
+      ? current.map((e) => (e.id === editingId ? saved : e))
+      : [...current, saved];
+    writeLocalEvents(userId, next);
+    return saved;
+  }
+
+  throwIfError(error);
+  return mapCalendarEvent(data as CalendarEventRow);
+}
+
+export async function toggleCalendarEventRow(
+  client: SupabaseClient,
+  userId: string,
+  eventId: string,
+  completed: boolean
+): Promise<void> {
+  const { error } = await client
+    .from('calendar_events')
+    .update({
+      completed,
+      completed_at: completed ? new Date().toISOString() : null,
+    })
+    .eq('id', eventId)
+    .eq('user_id', userId);
+
+  if (error && isMissingSchemaObjectError(error)) {
+    const current = readLocalEvents(userId);
+    writeLocalEvents(
+      userId,
+      current.map((e) =>
+        e.id === eventId
+          ? { ...e, completed, completedAt: completed ? new Date().toISOString() : undefined }
+          : e
+      )
+    );
+    return;
+  }
+  throwIfError(error);
+}
+
+export async function deleteCalendarEventRow(
+  client: SupabaseClient,
+  userId: string,
+  eventId: string
+): Promise<void> {
+  const { error } = await client
+    .from('calendar_events')
+    .delete()
+    .eq('id', eventId)
+    .eq('user_id', userId);
+
+  if (error && isMissingSchemaObjectError(error)) {
+    const current = readLocalEvents(userId);
+    writeLocalEvents(
+      userId,
+      current.filter((e) => e.id !== eventId)
+    );
+    return;
+  }
+  throwIfError(error);
+}
+
 export async function deleteAllUserWorkspaceRows(
   client: SupabaseClient,
   userId: string
 ): Promise<void> {
-  const [hRes, jRes, fRes, prefRes, profRes] = await Promise.all([
+  const [eRes, hRes, jRes, fRes, prefRes, profRes] = await Promise.all([
+    client.from('calendar_events').delete().eq('user_id', userId),
     client.from('habits').delete().eq('user_id', userId),
     client.from('journal_entries').delete().eq('user_id', userId),
     client.from('focus_sessions').delete().eq('user_id', userId),
@@ -675,6 +1105,9 @@ export async function deleteAllUserWorkspaceRows(
     client.from('profiles').delete().eq('id', userId),
   ]);
 
+  if (eRes.error && !isMissingSchemaObjectError(eRes.error)) {
+    throwIfError(eRes.error);
+  }
   throwIfError(hRes.error);
   throwIfError(jRes.error);
   throwIfError(fRes.error);

@@ -1,4 +1,4 @@
-import type { HashedPinRecord } from '../types';
+import type { HashedPinRecord, SecurityPreferences } from '../types';
 
 function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes)
@@ -30,7 +30,7 @@ export function isValidSixDigitPin(pin: string): boolean {
 
 /**
  * Derives a salted PBKDF2-SHA256 hash using Web Crypto API.
- * Plaintext PINs are never persisted or retained in application state.
+ * Plaintext PINs are never persisted or retained in application state or storage.
  */
 export async function hashPin(pin: string): Promise<HashedPinRecord> {
   if (!isValidSixDigitPin(pin)) {
@@ -76,6 +76,78 @@ async function derivePinHashHex(
   return bytesToHex(new Uint8Array(derivedBits));
 }
 
+const SECURITY_STORAGE_PREFIX = 'bloom_device_lock_v1_';
+
+export const DEFAULT_SECURITY_PREFERENCES: SecurityPreferences = {
+  appPinHash: null,
+  journalPinHash: null,
+  autoLockMinutes: 5,
+  lockOnBackground: true,
+  biometricEnabled: false,
+  biometricCredentialId: null,
+};
+
+function isHashedPinRecord(value: unknown): value is HashedPinRecord {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return typeof v.hashHex === 'string' && typeof v.saltHex === 'string';
+}
+
+/**
+ * Loads non-plaintext salted PBKDF2 lock settings scoped by user/workspace ID
+ * so locks persist across reloads instead of resetting in memory.
+ */
+export function loadLocalSecurityPreferences(scopeKey: string): SecurityPreferences {
+  if (typeof window === 'undefined') return { ...DEFAULT_SECURITY_PREFERENCES };
+  try {
+    const raw = window.localStorage.getItem(`${SECURITY_STORAGE_PREFIX}${scopeKey}`);
+    if (!raw) return { ...DEFAULT_SECURITY_PREFERENCES };
+    const parsed = JSON.parse(raw) as Partial<SecurityPreferences>;
+    return {
+      appPinHash: isHashedPinRecord(parsed.appPinHash) ? parsed.appPinHash : null,
+      journalPinHash: isHashedPinRecord(parsed.journalPinHash) ? parsed.journalPinHash : null,
+      autoLockMinutes:
+        parsed.autoLockMinutes === 0 ||
+        parsed.autoLockMinutes === 1 ||
+        parsed.autoLockMinutes === 5 ||
+        parsed.autoLockMinutes === 15
+          ? parsed.autoLockMinutes
+          : 5,
+      lockOnBackground:
+        typeof parsed.lockOnBackground === 'boolean' ? parsed.lockOnBackground : true,
+      biometricEnabled: Boolean(parsed.biometricEnabled),
+      biometricCredentialId:
+        typeof parsed.biometricCredentialId === 'string' ? parsed.biometricCredentialId : null,
+    };
+  } catch {
+    return { ...DEFAULT_SECURITY_PREFERENCES };
+  }
+}
+
+export function saveLocalSecurityPreferences(
+  scopeKey: string,
+  security: SecurityPreferences
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      `${SECURITY_STORAGE_PREFIX}${scopeKey}`,
+      JSON.stringify(security)
+    );
+  } catch {
+    // Ignore storage quota restrictions gracefully
+  }
+}
+
+export function clearLocalSecurityPreferences(scopeKey: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(`${SECURITY_STORAGE_PREFIX}${scopeKey}`);
+  } catch {
+    // Ignore
+  }
+}
+
 export interface BiometricSupportInfo {
   supported: boolean;
   platformAvailable: boolean;
@@ -87,14 +159,14 @@ export async function checkBiometricSupport(): Promise<BiometricSupportInfo> {
     return {
       supported: false,
       platformAvailable: false,
-      reason: 'WebAuthn biometric authentication is not supported in this browser.',
+      reason: 'Device biometrics are not supported in this browser.',
     };
   }
   if (!window.isSecureContext) {
     return {
       supported: false,
       platformAvailable: false,
-      reason: 'Biometric unlock requires HTTPS or localhost secure context.',
+      reason: 'Biometric unlock requires a secure connection (HTTPS or localhost).',
     };
   }
   try {
@@ -116,10 +188,6 @@ export async function checkBiometricSupport(): Promise<BiometricSupportInfo> {
   }
 }
 
-/**
- * Registers a local WebAuthn platform credential for client-side privacy unlock.
- * In Phase 2, challenge generation and signature verification move to Supabase Edge Functions.
- */
 export async function registerLocalBiometricCredential(
   userName: string
 ): Promise<{ ok: boolean; credentialId?: string; message: string }> {
@@ -137,15 +205,15 @@ export async function registerLocalBiometricCredential(
     const credential = (await navigator.credentials.create({
       publicKey: {
         challenge,
-        rp: { name: 'Bloom Personal Planner' },
+        rp: { name: 'Bloom Personal Companion' },
         user: {
           id: userId,
-          name: userName || 'bloom-local-user',
+          name: userName || 'bloom-user',
           displayName: userName || 'Bloom User',
         },
         pubKeyCredParams: [
-          { type: 'public-key', alg: -7 }, // ES256
-          { type: 'public-key', alg: -257 }, // RS256
+          { type: 'public-key', alg: -7 },
+          { type: 'public-key', alg: -257 },
         ],
         authenticatorSelection: {
           authenticatorAttachment: 'platform',
@@ -156,13 +224,13 @@ export async function registerLocalBiometricCredential(
     })) as PublicKeyCredential | null;
 
     if (!credential) {
-      return { ok: false, message: 'Biometric registration was cancelled.' };
+      return { ok: false, message: 'Biometric setup was cancelled.' };
     }
 
     return {
       ok: true,
       credentialId: bytesToHex(new Uint8Array(credential.rawId)),
-      message: 'Device biometric unlock enabled for local privacy.',
+      message: 'Device biometric unlock enabled for quick privacy lock access.',
     };
   } catch (err) {
     return {
@@ -202,7 +270,7 @@ export async function verifyLocalBiometricUnlock(
       },
     });
     if (!assertion) {
-      return { ok: false, message: 'Biometric verification cancelled.' };
+      return { ok: false, message: 'Biometric check was cancelled.' };
     }
     return { ok: true, message: 'Unlocked via device biometrics.' };
   } catch (err) {

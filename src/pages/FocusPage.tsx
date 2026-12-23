@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'framer-motion';
 import {
   Check,
+  Coffee,
+  Eye,
+  EyeOff,
   Maximize2,
   Minimize2,
   Pause,
@@ -9,13 +13,15 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { MisoCompanion } from '../components/companion/MisoCompanion';
-import { Button } from '../components/ui/Button';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { AnimeCompanion } from '../components/companion/AnimeCompanion';
+import { CompactMusicPlayer } from '../components/music/CompactMusicPlayer';
+import { WallpaperStage } from '../components/wallpaper/WallpaperStage';
 import { useApp } from '../contexts/AppContext';
 import { showBrowserNotification } from '../services/pushService';
 import { playAlarmSound } from '../services/soundService';
 import { cn } from '../utils/cn';
-import { getTodayKey } from '../utils/date';
+import { getTodayKey, toDateKey } from '../utils/date';
 
 type TimerPhase = 'focus' | 'short-break' | 'long-break';
 
@@ -32,21 +38,29 @@ const PHASE_LABELS: Record<TimerPhase, string> = {
 };
 
 function formatClock(ms: number): string {
-  const totalSeconds = Math.ceil(ms / 1000);
+  const totalSeconds = Math.max(0, Math.ceil(ms / 1000));
   const mins = Math.floor(totalSeconds / 60);
   const secs = totalSeconds % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 export function FocusPage() {
+  const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const {
     profile,
     habits,
     completions,
+    focusSessions,
+    companionProgression,
     toggleHabitCompletion,
     recordFocusSession,
+    startPomodoroBreak,
     showToast,
   } = useApp();
+
+  const initialHabitParam = searchParams.get('habitId') ?? '';
+  const initialTitleParam = searchParams.get('title') ?? '';
 
   const [phase, setPhase] = useState<TimerPhase>('focus');
   const [customMinutes, setCustomMinutes] = useState<number>(25);
@@ -54,24 +68,33 @@ export function FocusPage() {
   const [remainingMs, setRemainingMs] = useState<number>(25 * 60_000);
   const [status, setStatus] = useState<'idle' | 'running' | 'paused' | 'completed'>('idle');
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
-  const [selectedHabitId, setSelectedHabitId] = useState<string>('');
+  const [selectedHabitId, setSelectedHabitId] = useState<string>(initialHabitParam);
+  const [customTaskName, setCustomTaskName] = useState<string>(initialTitleParam);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
-  const [completedSessions, setCompletedSessions] = useState<number>(0);
+  const [hideDistractions, setHideDistractions] = useState<boolean>(false);
 
   const endAtRef = useRef<number | null>(null);
   const startedAtRef = useRef<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const todayKey = getTodayKey();
-  const activeHabits = useMemo(
-    () => habits.filter((h) => !h.archived),
-    [habits]
+  const activeHabits = useMemo(() => habits.filter((h) => !h.archived), [habits]);
+
+  const todayCompletedCount = useMemo(
+    () =>
+      focusSessions.filter(
+        (s) => s.phase === 'focus' && toDateKey(new Date(s.completedAt)) === todayKey
+      ).length,
+    [focusSessions, todayKey]
   );
 
   const selectedHabit = useMemo(
     () => activeHabits.find((h) => h.id === selectedHabitId) ?? null,
     [activeHabits, selectedHabitId]
   );
+
+  const activeTaskLabel =
+    selectedHabit?.title ?? (customTaskName.trim() || 'Quiet Study Session');
 
   const isSelectedHabitDone = useMemo(
     () =>
@@ -81,44 +104,48 @@ export function FocusPage() {
     [selectedHabit, completions, todayKey]
   );
 
-  const finishSession = useCallback(() => {
-    endAtRef.current = null;
-    setRemainingMs(0);
-    setStatus('completed');
-    if (phase === 'focus') {
-      setCompletedSessions((c) => c + 1);
-    }
-    const mins = Math.max(1, Math.round(durationMs / 60_000));
-    void recordFocusSession({
-      habitId: selectedHabitId || undefined,
-      phase,
-      durationMinutes: mins,
-      startedAt: startedAtRef.current ?? new Date(Date.now() - durationMs).toISOString(),
-      completedAt: new Date().toISOString(),
-    });
-    startedAtRef.current = null;
-    if (soundEnabled) {
-      const sound =
-        profile.notifications.sound === 'silent' ? 'chime' : profile.notifications.sound;
-      playAlarmSound(sound);
-    }
-    showBrowserNotification(
-      `${profile.companionName} · ${PHASE_LABELS[phase]} complete`,
-      phase === 'focus'
-        ? 'Nice steady focus. Time for a gentle breather.'
-        : 'Break finished. Ready when you are.'
-    );
-  }, [
-    phase,
-    durationMs,
-    selectedHabitId,
-    recordFocusSession,
-    soundEnabled,
-    profile.notifications.sound,
-    profile.companionName,
-  ]);
+  const finishSession = useCallback(
+    (logToHistory = true) => {
+      endAtRef.current = null;
+      setRemainingMs(0);
+      setStatus('completed');
 
-  // Timestamp-accurate timer loop
+      if (logToHistory) {
+        const mins = Math.max(1, Math.round(durationMs / 60_000));
+        void recordFocusSession({
+          habitId: selectedHabitId || undefined,
+          phase,
+          durationMinutes: mins,
+          startedAt: startedAtRef.current ?? new Date(Date.now() - durationMs).toISOString(),
+          completedAt: new Date().toISOString(),
+        });
+
+        if (soundEnabled) {
+          const sound =
+            profile.notifications.sound === 'silent' ? 'chime' : profile.notifications.sound;
+          playAlarmSound(sound);
+        }
+        showBrowserNotification(
+          `${profile.companionName} · ${PHASE_LABELS[phase]} complete`,
+          phase === 'focus'
+            ? 'Steady focus complete! Step into Break Room for a gentle reset.'
+            : 'Break complete. Ready whenever you want to focus.'
+        );
+      }
+
+      startedAtRef.current = null;
+    },
+    [
+      phase,
+      durationMs,
+      selectedHabitId,
+      recordFocusSession,
+      soundEnabled,
+      profile.notifications.sound,
+      profile.companionName,
+    ]
+  );
+
   useEffect(() => {
     if (status !== 'running') return;
 
@@ -126,7 +153,7 @@ export function FocusPage() {
       if (endAtRef.current === null) return;
       const left = endAtRef.current - Date.now();
       if (left <= 0) {
-        finishSession();
+        finishSession(true);
       } else {
         setRemainingMs(left);
       }
@@ -145,7 +172,6 @@ export function FocusPage() {
     };
   }, [status, finishSession]);
 
-  // Fullscreen sync
   useEffect(() => {
     const handleFsChange = () => {
       setIsFullscreen(Boolean(document.fullscreenElement));
@@ -156,6 +182,7 @@ export function FocusPage() {
 
   const switchPhase = (nextPhase: TimerPhase) => {
     endAtRef.current = null;
+    startedAtRef.current = null;
     const mins = nextPhase === 'focus' ? customMinutes : PHASE_DEFAULTS_MIN[nextPhase];
     const nextDuration = mins * 60_000;
     setPhase(nextPhase);
@@ -192,10 +219,21 @@ export function FocusPage() {
     setStatus('paused');
   };
 
-  const handleReset = () => {
+  const handleEndOrReset = () => {
     endAtRef.current = null;
+    startedAtRef.current = null;
     setRemainingMs(durationMs);
     setStatus('idle');
+  };
+
+  const handleEnterBreakRoom = () => {
+    const mins =
+      phase === 'short-break' || phase === 'long-break'
+        ? Math.max(1, Math.ceil(remainingMs / 60_000))
+        : 5;
+    const breakPhase = phase === 'long-break' ? 'long-break' : 'short-break';
+    startPomodoroBreak(mins, breakPhase, selectedHabitId || undefined, activeTaskLabel);
+    navigate('/break-room');
   };
 
   const toggleFullscreen = async () => {
@@ -209,247 +247,265 @@ export function FocusPage() {
     } catch {
       showToast({
         title: 'Fullscreen unavailable',
-        description: 'Your browser declined fullscreen mode in this context.',
+        description: 'Your browser blocked fullscreen mode here.',
         variant: 'neutral',
       });
     }
   };
 
-  const progressRatio = durationMs > 0 ? 1 - remainingMs / durationMs : 0;
-  const ringSize = 230;
-  const strokeWidth = 8;
-  const radius = (ringSize - strokeWidth) / 2;
-  const circumference = 2 * Math.PI * radius;
-  const strokeDashoffset = circumference * (1 - Math.max(0, Math.min(1, progressRatio)));
-
   const companionState =
     status === 'completed'
-      ? 'flower-celebration'
+      ? 'celebrating'
       : status === 'running'
-        ? 'reading'
+        ? phase === 'focus'
+          ? 'studying'
+          : 'resting'
         : status === 'paused'
           ? 'encouraging'
           : 'idle';
 
+  const progressRatio = durationMs > 0 ? Math.max(0, Math.min(1, 1 - remainingMs / durationMs)) : 0;
+
   return (
-    <div
-      ref={containerRef}
-      className={cn(
-        'mx-auto max-w-xl flex flex-col items-center justify-center space-y-6 py-4 sm:py-8 min-w-0',
-        isFullscreen && 'min-h-dvh w-full max-w-none bg-[var(--bg-canvas)] px-4'
-      )}
-    >
-      {/* Top quiet utility bar */}
-      <div className="w-full max-w-md flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-[var(--text-muted)]">
-          {completedSessions > 0
-            ? `${completedSessions} focus session${completedSessions === 1 ? '' : 's'} today`
-            : 'Quiet focus space'}
-        </span>
+    <div ref={containerRef} className="w-full min-w-0">
+      <WallpaperStage
+        preferences={profile.wallpaper}
+        context="focus"
+        className={cn(
+          'w-full flex flex-col justify-between px-4 sm:px-8 lg:px-12 py-5 sm:py-7',
+          isFullscreen
+            ? 'h-dvh'
+            : 'min-h-[calc(100dvh-3.5rem)] sm:min-h-[calc(100dvh-4rem)]'
+        )}
+      >
+        {/* Top Utility Bar */}
+        <div className="w-full flex items-center justify-between gap-2 text-[#FFF9FC]">
+          <span className="rounded-full bg-[#211441]/65 px-3 py-1 text-xs font-semibold text-[#E8D9FF] backdrop-blur-xs border border-[#E8D9FF]/20">
+            {todayCompletedCount > 0
+              ? `${todayCompletedCount} focus session${todayCompletedCount === 1 ? '' : 's'} today`
+              : 'Focus Space'}
+          </span>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setSoundEnabled((v) => !v)}
-            aria-label={soundEnabled ? 'Mute completion chime' : 'Unmute completion chime'}
-            className="rounded-xl border border-[var(--border-warm)] bg-[var(--bg-card)] p-2 text-[var(--text-secondary)] hover:text-[var(--text-strong)] cursor-pointer"
-          >
-            {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-          </button>
-          <button
-            type="button"
-            onClick={toggleFullscreen}
-            aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-            className="rounded-xl border border-[var(--border-warm)] bg-[var(--bg-card)] p-2 text-[var(--text-secondary)] hover:text-[var(--text-strong)] cursor-pointer"
-          >
-            {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-          </button>
-        </div>
-      </div>
-
-      {/* Phase selector */}
-      <div className="inline-flex rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-subtle)] p-1">
-        {(['focus', 'short-break', 'long-break'] as TimerPhase[]).map((p) => (
-          <button
-            key={p}
-            type="button"
-            onClick={() => switchPhase(p)}
-            className={cn(
-              'rounded-xl px-3 sm:px-4 py-1.5 text-xs font-medium transition-colors cursor-pointer',
-              phase === p
-                ? 'bg-[var(--bg-card)] text-[var(--text-strong)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-strong)]'
-            )}
-          >
-            {PHASE_LABELS[p]}
-          </button>
-        ))}
-      </div>
-
-      {/* Studying Companion + Timer Ring */}
-      <div className="flex flex-col items-center gap-3">
-        <MisoCompanion
-          state={companionState}
-          name={profile.companionName}
-          animationsEnabled={profile.animationsEnabled}
-          size="md"
-        />
-        <p className="text-xs text-[var(--text-secondary)] text-center">
-          {status === 'running'
-            ? `${profile.companionName} is studying quietly alongside you.`
-            : status === 'completed'
-              ? `${profile.companionName} celebrates a completed ${PHASE_LABELS[phase].toLowerCase()}.`
-              : `${profile.companionName} is ready whenever you begin.`}
-        </p>
-
-        <div
-          className="relative inline-flex items-center justify-center mt-1"
-          style={{ width: ringSize, height: ringSize }}
-        >
-          <svg width={ringSize} height={ringSize} className="-rotate-90">
-            <circle
-              cx={ringSize / 2}
-              cy={ringSize / 2}
-              r={radius}
-              fill="none"
-              stroke="var(--bg-sand)"
-              strokeWidth={strokeWidth}
-            />
-            <circle
-              cx={ringSize / 2}
-              cy={ringSize / 2}
-              r={radius}
-              fill="none"
-              stroke={phase === 'focus' ? 'var(--sage-deep)' : 'var(--rose-deep)'}
-              strokeWidth={strokeWidth}
-              strokeLinecap="round"
-              strokeDasharray={circumference}
-              strokeDashoffset={strokeDashoffset}
-              className="transition-[stroke-dashoffset] duration-200 ease-linear"
-            />
-          </svg>
-
-          <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-            <span className="font-editorial text-5xl font-semibold tracking-tight text-[var(--text-strong)] tabular-nums">
-              {formatClock(remainingMs)}
-            </span>
-            <span className="mt-1.5 text-xs uppercase tracking-widest text-[var(--text-muted)]">
-              {status === 'completed' ? 'Finished' : PHASE_LABELS[phase]}
-            </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setHideDistractions((v) => !v)}
+              aria-label={hideDistractions ? 'Show options' : 'Hide distractions'}
+              className="rounded-full bg-[#211441]/65 p-2 text-[#E8D9FF] hover:bg-[#762BEE] hover:text-[#FFF9FC] backdrop-blur-xs border border-[#E8D9FF]/20 transition-colors cursor-pointer"
+            >
+              {hideDistractions ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSoundEnabled((v) => !v)}
+              aria-label={soundEnabled ? 'Mute finish chime' : 'Unmute finish chime'}
+              className="rounded-full bg-[#211441]/65 p-2 text-[#E8D9FF] hover:bg-[#762BEE] hover:text-[#FFF9FC] backdrop-blur-xs border border-[#E8D9FF]/20 transition-colors cursor-pointer"
+            >
+              {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen focus'}
+              className="rounded-full bg-[#211441]/65 p-2 text-[#E8D9FF] hover:bg-[#762BEE] hover:text-[#FFF9FC] backdrop-blur-xs border border-[#E8D9FF]/20 transition-colors cursor-pointer"
+            >
+              {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+            </button>
           </div>
         </div>
-      </div>
 
-      {/* Controls */}
-      <div className="flex flex-wrap items-center justify-center gap-3">
-        {status === 'running' ? (
-          <Button
-            variant="secondary"
-            size="lg"
-            onClick={handlePause}
-            leftIcon={<Pause className="h-4 w-4" />}
-          >
-            Pause
-          </Button>
-        ) : (
-          <Button
-            variant="primary"
-            size="lg"
-            onClick={handleStartOrResume}
-            leftIcon={<Play className="h-4 w-4" />}
-          >
-            {status === 'paused' ? 'Resume' : status === 'completed' ? 'Start again' : 'Start'}
-          </Button>
-        )}
-
-        <Button
-          variant="ghost"
-          size="lg"
-          onClick={handleReset}
-          leftIcon={<RotateCcw className="h-4 w-4" />}
+        {/* Centerpiece: Companion Studying + Timer + Controls */}
+        <motion.div
+          layout
+          transition={{ duration: 0.25 }}
+          className="mx-auto w-full max-w-lg flex flex-col items-center text-center space-y-5 py-4"
         >
-          Reset
-        </Button>
-      </div>
-
-      {/* Custom duration presets when focusing & idle */}
-      {phase === 'focus' && status === 'idle' && (
-        <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
-          {[15, 25, 45, 60].map((m) => (
-            <button
-              key={m}
-              type="button"
-              onClick={() => applyCustomMinutes(m)}
-              className={cn(
-                'rounded-full border px-3 py-1 font-medium cursor-pointer transition-colors',
-                customMinutes === m
-                  ? 'border-[var(--sage-deep)] bg-[var(--sage-soft)] text-[var(--sage-deep)]'
-                  : 'border-[var(--border-warm)] bg-[var(--bg-card)] text-[var(--text-secondary)]'
-              )}
-            >
-              {m}m
-            </button>
-          ))}
-          <label className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-warm)] bg-[var(--bg-card)] px-3 py-1 text-[var(--text-secondary)]">
-            <span>Custom</span>
-            <input
-              type="number"
-              min={1}
-              max={180}
-              value={customMinutes}
-              onChange={(e) => applyCustomMinutes(Number(e.target.value))}
-              aria-label="Custom focus minutes"
-              className="w-11 bg-transparent text-center font-medium text-[var(--text-strong)] outline-none"
-            />
-            <span>m</span>
-          </label>
-        </div>
-      )}
-
-      {/* Optional Habit Link */}
-      {activeHabits.length > 0 && (
-        <div className="w-full max-w-md space-y-2.5 pt-2">
-          <label
-            htmlFor="focus-habit-select"
-            className="block text-center text-xs text-[var(--text-muted)]"
-          >
-            Focus alongside a habit (optional)
-          </label>
-          <select
-            id="focus-habit-select"
-            value={selectedHabitId}
-            onChange={(e) => setSelectedHabitId(e.target.value)}
-            className="w-full rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-card)] px-4 py-2.5 text-sm text-[var(--text-strong)]"
-          >
-            <option value="">Open quiet study session</option>
-            {activeHabits.map((h) => (
-              <option key={h.id} value={h.id}>
-                {h.title}
-              </option>
-            ))}
-          </select>
-
-          {status === 'completed' && selectedHabit && !isSelectedHabitDone && (
-            <div className="flex items-center justify-center">
-              <Button
-                variant="rose"
-                size="sm"
-                leftIcon={<Check className="h-3.5 w-3.5" />}
-                onClick={() => {
-                  toggleHabitCompletion(selectedHabit.id, todayKey);
-                  showToast({
-                    title: 'Habit completed',
-                    description: `"${selectedHabit.title}" marked complete after focus.`,
-                    variant: 'sage',
-                  });
-                }}
-              >
-                Mark “{selectedHabit.title}” complete
-              </Button>
+          {!hideDistractions && (
+            <div className="inline-flex rounded-full bg-[#211441]/70 p-1 backdrop-blur-md border border-[#E8D9FF]/20">
+              {(['focus', 'short-break', 'long-break'] as TimerPhase[]).map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => switchPhase(p)}
+                  className={cn(
+                    'rounded-full px-3.5 py-1 text-xs font-semibold transition-colors cursor-pointer',
+                    phase === p
+                      ? 'bg-[#762BEE] text-[#FFF9FC]'
+                      : 'text-[#E8D9FF]/80 hover:text-[#FFF9FC]'
+                  )}
+                >
+                  {PHASE_LABELS[p]}
+                </button>
+              ))}
             </div>
           )}
+
+          {profile.companion.visible && (
+            <AnimeCompanion
+              state={companionState}
+              name={profile.companionName}
+              outfitId={companionProgression.currentOutfitId}
+              animationsEnabled={profile.animationsEnabled}
+              size="lg"
+            />
+          )}
+
+          <div className="space-y-1.5 w-full">
+            <p className="font-editorial text-6xl sm:text-7xl font-extrabold tracking-tight tabular-nums text-[#FFF9FC] drop-shadow-[0_6px_18px_rgba(22,13,48,0.55)]">
+              {formatClock(remainingMs)}
+            </p>
+            <h1 className="text-lg sm:text-xl font-bold text-[#FFF9FC] truncate px-2">
+              {activeTaskLabel}
+            </h1>
+            <p className="text-xs font-medium text-[#E8D9FF]/85">
+              {status === 'running'
+                ? 'Distractions paused · +20 XP on focus completion'
+                : status === 'completed'
+                  ? 'Session complete!'
+                  : status === 'paused'
+                    ? 'Paused — resume when ready'
+                    : `${PHASE_LABELS[phase]} · ${Math.round(durationMs / 60_000)} min`}
+            </p>
+
+            <div className="mx-auto mt-2 h-1.5 w-48 rounded-full bg-[#FFF9FC]/20 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[#FF686B] transition-all duration-300"
+                style={{ width: `${Math.round(progressRatio * 100)}%` }}
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col items-center gap-2.5 w-full max-w-[280px]">
+            {status === 'running' ? (
+              <button
+                type="button"
+                onClick={handlePause}
+                className="w-full h-12 rounded-full bg-[#FF686B] text-[#FFF9FC] font-bold text-base shadow-[0_10px_28px_-6px_rgba(255,104,107,0.65)] hover:bg-[#F25357] active:scale-[0.98] transition-all inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Pause className="h-4.5 w-4.5 fill-current" />
+                <span>Pause</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleStartOrResume}
+                className="w-full h-12 rounded-full bg-[#FF686B] text-[#FFF9FC] font-bold text-base shadow-[0_10px_28px_-6px_rgba(255,104,107,0.65)] hover:bg-[#F25357] active:scale-[0.98] transition-all inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Play className="h-4.5 w-4.5 fill-current" />
+                <span>{status === 'paused' ? 'Resume' : 'Start Focus'}</span>
+              </button>
+            )}
+
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={handleEndOrReset}
+                className="rounded-full border border-[#E8D9FF]/35 bg-[#211441]/55 px-4 py-1.5 text-xs font-semibold text-[#FFF9FC] hover:bg-[#211441]/80 backdrop-blur-xs transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>End</span>
+              </button>
+
+              {(phase !== 'focus' || status === 'completed') && (
+                <button
+                  type="button"
+                  onClick={handleEnterBreakRoom}
+                  className="rounded-full bg-[#762BEE] px-4 py-1.5 text-xs font-semibold text-[#FFF9FC] hover:bg-[#6220CB] transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Coffee className="h-3.5 w-3.5" />
+                  <span>Break Room</span>
+                </button>
+              )}
+
+              {selectedHabit && status === 'completed' && !isSelectedHabitDone && (
+                <button
+                  type="button"
+                  onClick={() => toggleHabitCompletion(selectedHabit.id, todayKey)}
+                  className="rounded-full bg-[#762BEE] px-4 py-1.5 text-xs font-semibold text-[#FFF9FC] hover:bg-[#6220CB] transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Check className="h-3 w-3" />
+                  <span>Check off habit</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {!hideDistractions && (
+            <div className="w-full rounded-2xl bg-[#211441]/65 border border-[#E8D9FF]/20 backdrop-blur-md p-3.5 space-y-3 text-left text-[#FFF9FC]">
+              {phase === 'focus' && status === 'idle' && (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#E8D9FF]">Duration</span>
+                  <div className="flex items-center gap-1.5">
+                    {[15, 25, 45, 60].map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => applyCustomMinutes(m)}
+                        className={cn(
+                          'rounded-full px-2.5 py-1 text-xs font-semibold transition-colors cursor-pointer',
+                          customMinutes === m
+                            ? 'bg-[#762BEE] text-[#FFF9FC]'
+                            : 'bg-[#FFF9FC]/10 text-[#E8D9FF] hover:bg-[#FFF9FC]/20'
+                        )}
+                      >
+                        {m}m
+                      </button>
+                    ))}
+                    <input
+                      type="number"
+                      min={1}
+                      max={180}
+                      value={customMinutes}
+                      onChange={(e) => applyCustomMinutes(Number(e.target.value))}
+                      aria-label="Custom minutes"
+                      className="w-14 rounded-full bg-[#FFF9FC]/12 border border-[#E8D9FF]/25 px-2 py-1 text-center text-xs font-semibold text-[#FFF9FC] tabular-nums"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {activeHabits.length > 0 && (
+                  <select
+                    value={selectedHabitId}
+                    onChange={(e) => {
+                      setSelectedHabitId(e.target.value);
+                      if (e.target.value) setCustomTaskName('');
+                    }}
+                    aria-label="Focus on scheduled habit"
+                    className="w-full rounded-xl bg-[#160D30]/75 border border-[#E8D9FF]/25 px-3 py-2 text-xs text-[#FFF9FC]"
+                  >
+                    <option value="">Custom focus task</option>
+                    {activeHabits.map((h) => (
+                      <option key={h.id} value={h.id}>
+                        {h.title}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {!selectedHabitId && (
+                  <input
+                    type="text"
+                    value={customTaskName}
+                    onChange={(e) => setCustomTaskName(e.target.value)}
+                    placeholder="What are you focusing on?"
+                    aria-label="Custom focus task name"
+                    className={cn(
+                      'w-full rounded-xl bg-[#160D30]/75 border border-[#E8D9FF]/25 px-3 py-2 text-xs text-[#FFF9FC] placeholder:text-[#E8D9FF]/55',
+                      activeHabits.length === 0 && 'sm:col-span-2'
+                    )}
+                  />
+                )}
+              </div>
+            </div>
+          )}
+        </motion.div>
+
+        <div className="mx-auto w-full max-w-md pt-2">
+          <CompactMusicPlayer variant="overlay" />
         </div>
-      )}
+      </WallpaperStage>
     </div>
   );
 }

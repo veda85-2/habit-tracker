@@ -1,7 +1,24 @@
-import type { UserProfile } from '../types';
+import type { CompanionSettings, ThemeId, UserProfile } from '../types';
+import { DEFAULT_WALLPAPER_PREFERENCES } from './wallpaperCatalog';
+
+export const DEFAULT_COMPANION_SETTINGS: CompanionSettings = {
+  visible: true,
+  position: 'right',
+  variant: 'aoi-default',
+  personality: 'adaptive',
+  interactionFrequency: 'balanced',
+  outfitId: 'lavender-hoodie',
+};
+
+export function normalizeThemeId(theme: string | null | undefined): ThemeId {
+  if (theme === 'violet' || theme === 'indigo' || theme === 'sunset') return theme;
+  if (theme === 'sage') return 'indigo';
+  if (theme === 'rose') return 'sunset';
+  return 'violet';
+}
 
 /**
- * Clean baseline profile for brand-new authenticated accounts (zero sample habits or demo entries).
+ * Clean baseline profile for brand-new authenticated accounts (zero sample habits, fake goals, or demo entries).
  */
 export function createEmptyUserProfile(
   email = '',
@@ -15,9 +32,9 @@ export function createEmptyUserProfile(
     personalGoals: [],
     focusCategories: [],
     onboardingCompleted,
-    theme: 'linen',
+    theme: 'violet',
     darkMode: false,
-    companionName: 'Miso',
+    companionName: 'Mira',
     animationsEnabled: true,
     reminderPersonality: 'gentle',
     dashboardVisibility: {
@@ -40,5 +57,7 @@ export function createEmptyUserProfile(
       weeklyReviewEnabled: true,
       gentleNudgesEnabled: false,
     },
+    wallpaper: { ...DEFAULT_WALLPAPER_PREFERENCES },
+    companion: { ...DEFAULT_COMPANION_SETTINGS },
   };
 }

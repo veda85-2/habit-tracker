@@ -1,154 +1,197 @@
+import { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { BellRing, Check, Clock, X } from 'lucide-react';
+import { BellRing, CalendarClock, Check, Clock, Play, X } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { useApp } from '../../contexts/AppContext';
-import { MisoCompanion } from '../companion/MisoCompanion';
+import { AnimeCompanion } from '../companion/AnimeCompanion';
+import { formatClockLabel } from '../habits/HabitRow';
 import { Button } from '../ui/Button';
 
+/**
+ * Character-based interactive reminder interface.
+ * Remains visible while Bloom is open until acknowledged by the user.
+ */
 export function InAppReminderOverlay() {
+  const navigate = useNavigate();
   const {
     profile,
+    companionProgression,
     activeReminderAlert,
     snoozeActiveAlert,
+    rescheduleActiveAlert,
     dismissActiveAlert,
     completeFromReminder,
   } = useApp();
 
+  const [rescheduleOpen, setRescheduleOpen] = useState(false);
+  const [nextTime, setNextTime] = useState('17:00');
+
   if (!activeReminderAlert) return null;
 
   const isStrict = activeReminderAlert.mode === 'strict';
+  const timeText = formatClockLabel(activeReminderAlert.scheduledTime);
+
+  const handleStartNow = () => {
+    const title = activeReminderAlert.habitTitle;
+    const habitId = activeReminderAlert.habitId;
+    dismissActiveAlert();
+    navigate(
+      `/focus?habitId=${encodeURIComponent(habitId)}&title=${encodeURIComponent(title)}`
+    );
+  };
 
   return (
     <AnimatePresence>
-      {isStrict ? (
-        <div
-          key={activeReminderAlert.id}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="strict-reminder-title"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-        >
+      <div
+        key={activeReminderAlert.id}
+        role={isStrict ? 'dialog' : 'status'}
+        aria-modal={isStrict ? 'true' : undefined}
+        aria-labelledby="character-reminder-title"
+        className={
+          isStrict
+            ? 'fixed inset-0 z-50 flex items-center justify-center p-4'
+            : 'fixed bottom-20 md:bottom-6 right-4 left-4 sm:left-auto sm:w-[400px] z-50'
+        }
+      >
+        {isStrict && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-[#221D1A]/45 backdrop-blur-[2px]"
+            className="fixed inset-0 bg-[#160D30]/65 backdrop-blur-sm"
           />
-          <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: 14 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96 }}
-            className="relative z-10 w-full max-w-md rounded-3xl border border-[var(--border-warm)] bg-[var(--bg-card)] p-6 shadow-[var(--shadow-editorial)] space-y-5 text-center"
-          >
-            <div className="flex justify-center">
-              <MisoCompanion
-                state="encouraging"
-                name={profile.companionName}
-                animationsEnabled={profile.animationsEnabled}
-                size="sm"
-              />
-            </div>
+        )}
 
-            <div className="space-y-1.5">
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--rose-soft)] px-3 py-1 text-xs font-medium text-[var(--rose-deep)]">
-                <BellRing className="h-3.5 w-3.5" />
-                <span>Attentive reminder · {activeReminderAlert.scheduledTime}</span>
-              </span>
+        <motion.div
+          initial={{ opacity: 0, y: 18, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 10, scale: 0.96 }}
+          className="relative z-10 w-full max-w-md rounded-3xl border border-[#762BEE]/25 bg-[var(--bg-card)] p-5 sm:p-6 shadow-[var(--shadow-editorial)] space-y-4"
+        >
+          {/* Header with Dismiss Icon & Companion Pointing at Watch */}
+          <div className="flex items-start gap-3">
+            {profile.companion.visible && (
+              <div className="shrink-0">
+                <AnimeCompanion
+                  state="pointing-watch"
+                  name={profile.companionName}
+                  outfitId={companionProgression.currentOutfitId}
+                  animationsEnabled={profile.animationsEnabled}
+                  size="md"
+                />
+              </div>
+            )}
+
+            <div className="min-w-0 flex-1 space-y-1.5 pt-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--coral-soft)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--coral-deep)]">
+                  <BellRing className="h-3 w-3" />
+                  <span>{timeText}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={dismissActiveAlert}
+                  aria-label="Dismiss reminder"
+                  className="rounded-full p-1 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-strong)] cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
               <h2
-                id="strict-reminder-title"
-                className="font-editorial text-2xl font-semibold text-[var(--text-strong)]"
+                id="character-reminder-title"
+                className="font-editorial text-lg sm:text-xl font-bold leading-snug text-[var(--text-strong)]"
               >
-                {activeReminderAlert.habitTitle}
+                {profile.preferredName}, it&apos;s {timeText}.
               </h2>
-              <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-                {profile.companionName} is checking in. Mark complete, snooze, or dismiss when ready.
+              <p className="text-sm font-medium text-[var(--text-secondary)]">
+                Time to <span className="font-bold text-[#762BEE]">{activeReminderAlert.habitTitle}</span>.
               </p>
             </div>
+          </div>
 
-            <div className="space-y-2.5">
+          {/* Primary Actions: Start now, Snooze 10 minutes, Reschedule, Dismiss */}
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                variant="coral"
+                size="sm"
+                className="w-full"
+                onClick={handleStartNow}
+                leftIcon={<Play className="h-3.5 w-3.5 fill-current" />}
+              >
+                Start now
+              </Button>
               <Button
                 variant="primary"
+                size="sm"
                 className="w-full"
-                onClick={completeFromReminder}
-                leftIcon={<Check className="h-4 w-4" />}
+                onClick={() => snoozeActiveAlert(10)}
+                leftIcon={<Clock className="h-3.5 w-3.5" />}
               >
-                Mark complete
+                Snooze 10m
               </Button>
+            </div>
 
-              <div className="grid grid-cols-3 gap-2">
-                {([5, 10, 15] as const).map((mins) => (
+            {rescheduleOpen ? (
+              <div className="flex items-center gap-2 rounded-2xl bg-[var(--bg-subtle)] p-2">
+                <input
+                  type="time"
+                  value={nextTime}
+                  onChange={(e) => setNextTime(e.target.value)}
+                  aria-label="New reminder time"
+                  className="flex-1 rounded-xl border border-[var(--border-warm)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-strong)]"
+                />
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    void rescheduleActiveAlert(nextTime);
+                    setRescheduleOpen(false);
+                  }}
+                >
+                  Save
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setRescheduleOpen(false)}
+                >
+                  Cancel
+                </Button>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex items-center gap-1.5">
                   <Button
-                    key={mins}
                     variant="secondary"
                     size="sm"
-                    onClick={() => snoozeActiveAlert(mins)}
-                    leftIcon={<Clock className="h-3 w-3" />}
+                    onClick={() => {
+                      setNextTime(activeReminderAlert.scheduledTime);
+                      setRescheduleOpen(true);
+                    }}
+                    leftIcon={<CalendarClock className="h-3.5 w-3.5" />}
                   >
-                    {mins}m
+                    Reschedule
                   </Button>
-                ))}
-              </div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={completeFromReminder}
+                    leftIcon={<Check className="h-3.5 w-3.5" />}
+                  >
+                    Done
+                  </Button>
+                </div>
 
-              <Button variant="ghost" size="sm" className="w-full" onClick={dismissActiveAlert}>
-                Dismiss
-              </Button>
-            </div>
-          </motion.div>
-        </div>
-      ) : (
-        <motion.div
-          key={activeReminderAlert.id}
-          role="status"
-          initial={{ opacity: 0, y: -16 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -12 }}
-          className="fixed top-4 right-4 left-4 sm:left-auto sm:w-96 z-50 rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-card)] p-4 shadow-[var(--shadow-editorial)] space-y-3"
-        >
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex items-start gap-2.5 min-w-0">
-              <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--rose-soft)] text-[var(--rose-deep)]">
-                <BellRing className="h-4 w-4" />
-              </span>
-              <div className="min-w-0">
-                <p className="text-xs font-medium text-[var(--text-muted)]">
-                  {profile.companionName} · {activeReminderAlert.scheduledTime}
-                </p>
-                <p className="text-sm font-semibold text-[var(--text-strong)] truncate">
-                  {activeReminderAlert.habitTitle}
-                </p>
+                <Button variant="ghost" size="sm" onClick={dismissActiveAlert}>
+                  Dismiss
+                </Button>
               </div>
-            </div>
-            <button
-              type="button"
-              onClick={dismissActiveAlert}
-              aria-label="Dismiss reminder"
-              className="rounded-lg p-1 text-[var(--text-muted)] hover:text-[var(--text-strong)] cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={completeFromReminder}
-              leftIcon={<Check className="h-3.5 w-3.5" />}
-            >
-              Complete
-            </Button>
-            {([5, 10, 15] as const).map((mins) => (
-              <Button
-                key={mins}
-                variant="secondary"
-                size="sm"
-                onClick={() => snoozeActiveAlert(mins)}
-              >
-                +{mins}m
-              </Button>
-            ))}
+            )}
           </div>
         </motion.div>
-      )}
+      </div>
     </AnimatePresence>
   );
 }

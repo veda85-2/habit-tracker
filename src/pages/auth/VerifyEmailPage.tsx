@@ -92,8 +92,8 @@ export function VerifyEmailPage() {
               </>
             ) : (
               <>
-                Check your inbox for a Bloom verification email. Once confirmed via Supabase Auth,
-                you will be guided straight into onboarding.
+                Check your inbox for a Bloom verification email. Once confirmed,
+                you will be guided straight into your personal setup.
               </>
             )}
           </p>

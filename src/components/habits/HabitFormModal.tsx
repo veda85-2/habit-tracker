@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Bell } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Bell, Clock } from 'lucide-react';
 import {
   HABIT_CATEGORIES,
   TIME_OF_DAY_OPTIONS,
@@ -20,6 +20,7 @@ import {
   getHabitIconComponent,
 } from '../../utils/colors';
 import { WEEKDAY_SHORT_LABELS, getTodayKey } from '../../utils/date';
+import { findDuplicateActiveHabit, formatClockLabel } from '../../utils/scheduling';
 import { validateHabitForm } from '../../utils/validation';
 import { Button } from '../ui/Button';
 import { InputField, TextAreaField } from '../ui/Input';
@@ -28,34 +29,42 @@ import { Modal } from '../ui/Modal';
 interface HabitFormModalProps {
   open: boolean;
   onClose: () => void;
-  onSave: (draft: HabitDraft) => void;
+  onSave: (draft: HabitDraft) => Promise<void> | void;
   initialHabit?: Habit | null;
+  existingHabits?: Habit[];
 }
 
-const COLOR_OPTIONS: HabitColor[] = ['sage', 'rose', 'lavender', 'ochre', 'espresso'];
+const COLOR_OPTIONS: HabitColor[] = ['violet', 'coral', 'lavender', 'indigo', 'mint'];
 
 export function HabitFormModal({
   open,
   onClose,
   onSave,
   initialHabit,
+  existingHabits = [],
 }: HabitFormModalProps) {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState<HabitCategory>('Personal Development');
-  const [icon, setIcon] = useState<HabitIconName>('Sprout');
-  const [color, setColor] = useState<HabitColor>('sage');
+  const [icon, setIcon] = useState<HabitIconName>('Sparkles');
+  const [color, setColor] = useState<HabitColor>('violet');
   const [frequency, setFrequency] = useState<HabitFrequency>('daily');
   const [weekdays, setWeekdays] = useState<Weekday[]>([1, 2, 3, 4, 5]);
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('Morning');
+  const [scheduledTime, setScheduledTime] = useState<string>('');
   const [startDate, setStartDate] = useState(getTodayKey());
   const [reminderEnabled, setReminderEnabled] = useState(false);
-  const [reminderTime, setReminderTime] = useState('08:30');
+  const [reminderTime, setReminderTime] = useState('16:00');
   const [reminderWeekdays, setReminderWeekdays] = useState<Weekday[]>([0, 1, 2, 3, 4, 5, 6]);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+  const submitLockRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      submitLockRef.current = false;
+      return;
+    }
     if (initialHabit) {
       setTitle(initialHabit.title);
       setDescription(initialHabit.description ?? '');
@@ -65,9 +74,10 @@ export function HabitFormModal({
       setFrequency(initialHabit.frequency);
       setWeekdays(initialHabit.weekdays);
       setTimeOfDay(initialHabit.timeOfDay);
+      setScheduledTime(initialHabit.scheduledTime ?? '');
       setStartDate(initialHabit.startDate);
       setReminderEnabled(Boolean(initialHabit.reminder?.enabled));
-      setReminderTime(initialHabit.reminder?.time ?? '08:30');
+      setReminderTime(initialHabit.reminder?.time ?? initialHabit.scheduledTime ?? '08:30');
       setReminderWeekdays(
         initialHabit.reminder?.weekdays ??
           (initialHabit.frequency === 'daily'
@@ -78,17 +88,20 @@ export function HabitFormModal({
       setTitle('');
       setDescription('');
       setCategory('Personal Development');
-      setIcon('Sprout');
-      setColor('sage');
+      setIcon('Sparkles');
+      setColor('violet');
       setFrequency('daily');
       setWeekdays([1, 2, 3, 4, 5]);
       setTimeOfDay('Morning');
+      setScheduledTime('');
       setStartDate(getTodayKey());
       setReminderEnabled(false);
       setReminderTime('08:30');
       setReminderWeekdays([0, 1, 2, 3, 4, 5, 6]);
     }
     setErrors({});
+    setSaving(false);
+    submitLockRef.current = false;
   }, [open, initialHabit]);
 
   const toggleWeekday = (day: Weekday) => {
@@ -110,58 +123,73 @@ export function HabitFormModal({
     }
   };
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (submitLockRef.current) return;
+
     const validation = validateHabitForm({
       title,
       frequency,
       weekdays,
       startDate,
     });
+    const duplicate = findDuplicateActiveHabit(existingHabits, title, initialHabit?.id);
+    if (duplicate) {
+      setErrors({
+        ...validation.errors,
+        title: `You already have an active habit named "${duplicate.title}".`,
+      });
+      return;
+    }
     if (!validation.valid) {
       setErrors(validation.errors);
       return;
     }
 
     const activeDays = frequency === 'daily' ? ([0, 1, 2, 3, 4, 5, 6] as Weekday[]) : weekdays;
+    const effectiveReminderDays = reminderWeekdays.length > 0 ? reminderWeekdays : activeDays;
 
-    onSave({
-      title: title.trim(),
-      description: description.trim() || undefined,
-      category,
-      icon,
-      color,
-      frequency,
-      weekdays: activeDays,
-      timeOfDay,
-      startDate,
-      reminder: reminderEnabled
-        ? {
-            enabled: true,
-            time: reminderTime,
-            weekdays: reminderWeekdays.length > 0 ? reminderWeekdays : activeDays,
-          }
-        : {
-            enabled: false,
-            time: reminderTime,
-            weekdays: reminderWeekdays.length > 0 ? reminderWeekdays : activeDays,
-          },
-    });
-    onClose();
+    submitLockRef.current = true;
+    setSaving(true);
+    try {
+      await onSave({
+        title: title.trim(),
+        description: description.trim() || undefined,
+        category,
+        icon,
+        color,
+        frequency,
+        weekdays: activeDays,
+        timeOfDay,
+        scheduledTime: scheduledTime || undefined,
+        startDate,
+        reminder: {
+          enabled: reminderEnabled,
+          time: reminderTime,
+          weekdays: effectiveReminderDays,
+        },
+      });
+      onClose();
+    } catch {
+      // AppContext displays error toast cleanly; keep modal open for retry
+    } finally {
+      submitLockRef.current = false;
+      setSaving(false);
+    }
   };
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title={initialHabit ? 'Refine habit' : 'Plant a new habit'}
-      subtitle="Shape a calm, realistic rhythm tailored to your week."
+      title={initialHabit ? 'Edit habit' : 'New daily habit'}
+      subtitle="Build a calm, steady routine shaped around your week."
       maxWidthClass="max-w-xl"
     >
       <form onSubmit={handleSubmit} className="space-y-5">
         <InputField
           label="Habit title"
-          placeholder="e.g., Morning journaling & herbal tea"
+          placeholder="e.g., Revise Network Analysis"
           value={title}
           onChange={(e) => {
             setTitle(e.target.value);
@@ -172,19 +200,19 @@ export function HabitFormModal({
         />
 
         <TextAreaField
-          label="Gentle note (optional)"
-          placeholder="Why does this step matter, or what makes it easy to begin?"
+          label="Note (optional)"
+          placeholder="What makes this habit rewarding to begin?"
           value={description}
           onChange={(e) => setDescription(e.target.value)}
           rows={2}
           className="min-h-[68px]"
         />
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="space-y-1.5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          <div className="space-y-1.5 sm:col-span-1">
             <label
               htmlFor="habit-category"
-              className="block text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]"
+              className="block text-xs font-semibold tracking-wide text-[var(--text-secondary)]"
             >
               Category
             </label>
@@ -192,7 +220,7 @@ export function HabitFormModal({
               id="habit-category"
               value={category}
               onChange={(e) => handleCategoryChange(e.target.value as HabitCategory)}
-              className="w-full rounded-xl border border-[var(--border-warm)] bg-[var(--bg-card)] px-3.5 py-2.5 text-sm text-[var(--text-strong)]"
+              className="w-full rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-card)] px-3 py-2.5 text-sm text-[var(--text-strong)]"
             >
               {HABIT_CATEGORIES.map((cat) => (
                 <option key={cat} value={cat}>
@@ -209,12 +237,29 @@ export function HabitFormModal({
             onChange={(e) => setStartDate(e.target.value)}
             error={errors.startDate}
           />
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="habit-clock-time"
+              className="inline-flex items-center gap-1 text-xs font-semibold tracking-wide text-[var(--text-secondary)]"
+            >
+              <Clock className="h-3 w-3 text-[#762BEE]" />
+              Scheduled time
+            </label>
+            <input
+              id="habit-clock-time"
+              type="time"
+              value={scheduledTime}
+              onChange={(e) => setScheduledTime(e.target.value)}
+              className="w-full rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-card)] px-3 py-2.5 text-sm text-[var(--text-strong)]"
+            />
+          </div>
         </div>
 
         {/* Time of day */}
         <div className="space-y-2">
-          <span className="block text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]">
-            Preferred time of day
+          <span className="block text-xs font-semibold tracking-wide text-[var(--text-secondary)]">
+            Part of day
           </span>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {TIME_OF_DAY_OPTIONS.map((slot) => (
@@ -224,9 +269,9 @@ export function HabitFormModal({
                 onClick={() => setTimeOfDay(slot)}
                 aria-pressed={timeOfDay === slot}
                 className={cn(
-                  'rounded-xl border px-3 py-2 text-xs font-medium transition-all cursor-pointer',
+                  'rounded-2xl border px-3 py-2 text-xs font-semibold transition-all cursor-pointer',
                   timeOfDay === slot
-                    ? 'border-[var(--sage-deep)] bg-[var(--sage-soft)] text-[var(--sage-deep)]'
+                    ? 'border-[#762BEE] bg-[var(--violet-soft)] text-[var(--violet-deep)]'
                     : 'border-[var(--border-warm)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
                 )}
               >
@@ -238,8 +283,8 @@ export function HabitFormModal({
 
         {/* Frequency */}
         <div className="space-y-2.5">
-          <span className="block text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]">
-            Schedule cadence
+          <span className="block text-xs font-semibold tracking-wide text-[var(--text-secondary)]">
+            Repeat cadence
           </span>
           <div className="grid grid-cols-2 gap-2">
             <button
@@ -247,9 +292,9 @@ export function HabitFormModal({
               onClick={() => setFrequency('daily')}
               aria-pressed={frequency === 'daily'}
               className={cn(
-                'rounded-xl border px-3 py-2 text-xs font-medium transition-all cursor-pointer',
+                'rounded-2xl border px-3 py-2 text-xs font-semibold transition-all cursor-pointer',
                 frequency === 'daily'
-                  ? 'border-[var(--sage-deep)] bg-[var(--sage-soft)] text-[var(--sage-deep)]'
+                  ? 'border-[#762BEE] bg-[var(--violet-soft)] text-[var(--violet-deep)]'
                   : 'border-[var(--border-warm)] bg-[var(--bg-card)] text-[var(--text-secondary)]'
               )}
             >
@@ -260,9 +305,9 @@ export function HabitFormModal({
               onClick={() => setFrequency('weekdays')}
               aria-pressed={frequency === 'weekdays'}
               className={cn(
-                'rounded-xl border px-3 py-2 text-xs font-medium transition-all cursor-pointer',
+                'rounded-2xl border px-3 py-2 text-xs font-semibold transition-all cursor-pointer',
                 frequency === 'weekdays'
-                  ? 'border-[var(--sage-deep)] bg-[var(--sage-soft)] text-[var(--sage-deep)]'
+                  ? 'border-[#762BEE] bg-[var(--violet-soft)] text-[var(--violet-deep)]'
                   : 'border-[var(--border-warm)] bg-[var(--bg-card)] text-[var(--text-secondary)]'
               )}
             >
@@ -286,9 +331,9 @@ export function HabitFormModal({
                       aria-pressed={active}
                       aria-label={day.full}
                       className={cn(
-                        'flex h-9 min-w-[38px] flex-1 items-center justify-center rounded-xl border text-xs font-medium transition-all cursor-pointer',
+                        'flex h-9 min-w-[38px] flex-1 items-center justify-center rounded-xl border text-xs font-semibold transition-all cursor-pointer',
                         active
-                          ? 'border-[var(--sage-deep)] bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                          ? 'border-[#762BEE] bg-[#762BEE] text-[#FFF9FC]'
                           : 'border-[var(--border-warm)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
                       )}
                     >
@@ -297,41 +342,25 @@ export function HabitFormModal({
                   );
                 })}
               </div>
-              <div className="flex flex-wrap gap-2 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setWeekdays([1, 2, 3, 4, 5])}
-                  className="text-[var(--sage-deep)] underline underline-offset-2 cursor-pointer"
-                >
-                  Weekdays (Mon–Fri)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setWeekdays([0, 6])}
-                  className="text-[var(--sage-deep)] underline underline-offset-2 cursor-pointer"
-                >
-                  Weekends
-                </button>
-              </div>
               {errors.weekdays && (
-                <p className="text-xs text-[#9E4F47]">{errors.weekdays}</p>
+                <p className="text-xs text-[#D93D43]">{errors.weekdays}</p>
               )}
             </div>
           )}
         </div>
 
         {/* Optional In-App Reminder */}
-        <div className="rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-subtle)]/40 p-3.5 space-y-3">
+        <div className="rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-subtle)]/45 p-3.5 space-y-3">
           <label className="flex items-center justify-between gap-3 cursor-pointer">
-            <span className="inline-flex items-center gap-2 text-xs font-medium text-[var(--text-strong)]">
-              <Bell className="h-3.5 w-3.5 text-[var(--rose-deep)]" />
-              In-app reminder
+            <span className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--text-strong)]">
+              <Bell className="h-3.5 w-3.5 text-[#FF686B]" />
+              Companion check-in reminder (while open)
             </span>
             <input
               type="checkbox"
               checked={reminderEnabled}
               onChange={(e) => setReminderEnabled(e.target.checked)}
-              className="h-4 w-4 accent-[var(--sage-deep)] cursor-pointer"
+              className="h-4 w-4 accent-[#762BEE] cursor-pointer"
             />
           </label>
 
@@ -353,41 +382,40 @@ export function HabitFormModal({
                 />
               </div>
 
-              <div className="space-y-1.5">
-                <span className="block text-[11px] text-[var(--text-secondary)]">
-                  Remind on days
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {WEEKDAY_SHORT_LABELS.map((day) => {
-                    const active = reminderWeekdays.includes(day.value);
-                    return (
-                      <button
-                        key={day.value}
-                        type="button"
-                        onClick={() => toggleReminderWeekday(day.value)}
-                        aria-pressed={active}
-                        className={cn(
-                          'flex h-8 min-w-[34px] flex-1 items-center justify-center rounded-lg border text-[11px] font-medium cursor-pointer transition-colors',
-                          active
-                            ? 'border-[var(--rose-deep)] bg-[var(--rose-soft)] text-[var(--rose-deep)]'
-                            : 'border-[var(--border-warm)] bg-[var(--bg-card)] text-[var(--text-muted)]'
-                        )}
-                      >
-                        {day.short}
-                      </button>
-                    );
-                  })}
-                </div>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Scheduled for <strong className="text-[var(--text-secondary)]">{scheduledTime ? `${formatClockLabel(scheduledTime)} (${timeOfDay})` : timeOfDay}</strong> · Check-in reminder at <strong className="text-[var(--text-secondary)]">{formatClockLabel(reminderTime)}</strong>.
+              </p>
+
+              <div className="flex flex-wrap gap-1.5">
+                {WEEKDAY_SHORT_LABELS.map((day) => {
+                  const active = reminderWeekdays.includes(day.value);
+                  return (
+                    <button
+                      key={day.value}
+                      type="button"
+                      onClick={() => toggleReminderWeekday(day.value)}
+                      aria-pressed={active}
+                      className={cn(
+                        'flex h-8 min-w-[34px] flex-1 items-center justify-center rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors',
+                        active
+                          ? 'border-[#FF686B] bg-[var(--coral-soft)] text-[var(--coral-deep)]'
+                          : 'border-[var(--border-warm)] bg-[var(--bg-card)] text-[var(--text-muted)]'
+                      )}
+                    >
+                      {day.short}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
         </div>
 
-        {/* Color & Icon */}
+        {/* Accent Color & Icon */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="space-y-2">
-            <span className="block text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]">
-              Palette tint
+            <span className="block text-xs font-semibold tracking-wide text-[var(--text-secondary)]">
+              Accent color
             </span>
             <div className="flex flex-wrap gap-2.5">
               {COLOR_OPTIONS.map((c) => {
@@ -404,8 +432,8 @@ export function HabitFormModal({
                     className={cn(
                       'h-8 w-8 rounded-full border-2 transition-transform cursor-pointer',
                       selected
-                        ? 'scale-110 border-[var(--text-strong)] ring-2 ring-[var(--border-warm)]'
-                        : 'border-white/70 hover:scale-105'
+                        ? 'scale-110 border-[#211441] ring-2 ring-[#762BEE]/40'
+                        : 'border-white/80 hover:scale-105'
                     )}
                   />
                 );
@@ -414,8 +442,8 @@ export function HabitFormModal({
           </div>
 
           <div className="space-y-2">
-            <span className="block text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]">
-              Botanical icon
+            <span className="block text-xs font-semibold tracking-wide text-[var(--text-secondary)]">
+              Icon
             </span>
             <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
               {HABIT_ICON_LIST.map((item) => {
@@ -430,9 +458,9 @@ export function HabitFormModal({
                     aria-label={item.label}
                     aria-pressed={selected}
                     className={cn(
-                      'flex h-9 w-full items-center justify-center rounded-lg border transition-colors cursor-pointer',
+                      'flex h-9 w-full items-center justify-center rounded-xl border transition-colors cursor-pointer',
                       selected
-                        ? 'border-[var(--sage-deep)] bg-[var(--sage-soft)] text-[var(--sage-deep)]'
+                        ? 'border-[#762BEE] bg-[var(--violet-soft)] text-[var(--violet-deep)]'
                         : 'border-[var(--border-warm)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
                     )}
                   >
@@ -445,10 +473,10 @@ export function HabitFormModal({
         </div>
 
         <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 border-t border-[var(--border-warm)] pt-4">
-          <Button variant="secondary" onClick={onClose}>
+          <Button variant="secondary" onClick={onClose} disabled={saving}>
             Cancel
           </Button>
-          <Button type="submit" variant="primary">
+          <Button type="submit" variant="primary" loading={saving}>
             {initialHabit ? 'Save changes' : 'Create habit'}
           </Button>
         </div>

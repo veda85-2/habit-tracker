@@ -1,138 +1,172 @@
 @import "tailwindcss";
+@custom-variant dark (&:where([data-dark="true"], [data-dark="true"] *));
 
 @theme {
-  --font-serif: "Playfair Display", Georgia, Cambria, "Times New Roman", serif;
-  --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-hand: "Caveat", cursive;
+  --font-sans: "Plus Jakarta Sans", "Manrope", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Manrope", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-serif: "Manrope", "Plus Jakarta Sans", sans-serif;
 }
+
+/* ============================================================================
+   BLOOM ANIME DESIGN SYSTEM
+   Core Palette:
+   - Electric Violet : #762BEE
+   - Deep Indigo     : #211441
+   - Sunset Coral    : #FF686B
+   - Lavender        : #E8D9FF
+   - Midnight Purple : #160D30
+   - Soft White      : #FFF9FC
+   ============================================================================ */
 
 :root,
+[data-theme="violet"],
 [data-theme="linen"] {
-  --bg-canvas: #F8F5EF;
-  --bg-card: #FFFDF9;
-  --bg-subtle: #F2ECE2;
-  --bg-sand: #E8DED1;
-  --border-warm: #E8DED1;
-  --text-primary: #57483F;
-  --text-strong: #3E322B;
-  --text-secondary: #75655A;
-  --text-muted: #8E7E73;
-  --sage: #A8B5A2;
-  --sage-soft: #ECF0EA;
-  --sage-deep: #55664F;
-  --rose: #DDB7B1;
-  --rose-soft: #F7ECEA;
-  --rose-deep: #965A52;
-  --lavender: #D8D0E4;
-  --lavender-soft: #F1EEF6;
-  --lavender-deep: #6C5D82;
-  --ochre-soft: #F4EDE2;
-  --ochre-deep: #856845;
-  --btn-primary-bg: #55664F;
-  --btn-primary-text: #FFFDF9;
-  --shadow-editorial: 0 10px 28px -16px rgba(87, 72, 63, 0.10);
-  --shadow-card: 0 2px 12px -6px rgba(87, 72, 63, 0.06);
+  --bg-canvas: #F8F3FF;
+  --bg-card: #FFF9FC;
+  --bg-subtle: #EFE6FD;
+  --bg-sand: #E8D9FF;
+  --border-warm: rgba(118, 43, 238, 0.12);
+
+  --text-strong: #211441;
+  --text-primary: #34235E;
+  --text-secondary: #5C4985;
+  --text-muted: #8473AA;
+
+  /* Semantic tokens */
+  --violet: #762BEE;
+  --violet-soft: #E8D9FF;
+  --violet-deep: #5B1BC4;
+  --coral: #FF686B;
+  --coral-soft: #FFE5E7;
+  --coral-deep: #D93D43;
+  --indigo: #211441;
+  --indigo-soft: #EAE5F7;
+  --indigo-deep: #211441;
+  --lavender: #E8D9FF;
+  --lavender-soft: #F3ECFF;
+  --lavender-deep: #5B1BC4;
+  --midnight: #160D30;
+
+  /* Compatibility tokens */
+  --sage: #762BEE;
+  --sage-soft: #EFE6FD;
+  --sage-deep: #5B1BC4;
+  --rose: #FF686B;
+  --rose-soft: #FFE6E8;
+  --rose-deep: #D93D43;
+  --ochre-soft: #FFF0E6;
+  --ochre-deep: #B8522E;
+
+  --btn-primary-bg: #762BEE;
+  --btn-primary-text: #FFF9FC;
+  --btn-coral-bg: #FF686B;
+  --btn-coral-text: #FFF9FC;
+
+  --glass-surface: rgba(255, 249, 252, 0.86);
+  --glass-border: rgba(232, 217, 255, 0.72);
+  --shadow-editorial: 0 18px 42px -20px rgba(33, 20, 65, 0.18);
+  --shadow-card: 0 6px 24px -12px rgba(33, 20, 65, 0.08);
 }
 
+[data-theme="indigo"],
 [data-theme="sage"] {
-  --bg-canvas: #F3F6F1;
-  --bg-card: #FCFDFB;
-  --bg-subtle: #E9EFE5;
-  --bg-sand: #DCE4D7;
-  --border-warm: #D5DFCF;
-  --text-primary: #464B43;
-  --text-strong: #2F342D;
-  --text-secondary: #626B5D;
-  --text-muted: #7C8677;
-  --sage: #99AA92;
-  --sage-soft: #E4ECE0;
-  --sage-deep: #495C42;
-  --rose: #D9B4AE;
-  --rose-soft: #F5EAE8;
-  --rose-deep: #8F544C;
-  --lavender: #D4CEE0;
-  --lavender-soft: #EFEBF5;
-  --lavender-deep: #66587B;
-  --ochre-soft: #EFEAE0;
-  --ochre-deep: #7B6345;
-  --btn-primary-bg: #495C42;
-  --btn-primary-text: #FCFDFB;
-  --shadow-editorial: 0 10px 28px -16px rgba(60, 72, 57, 0.10);
-  --shadow-card: 0 2px 12px -6px rgba(60, 72, 57, 0.06);
+  --bg-canvas: #F3F1FC;
+  --bg-card: #FAF8FF;
+  --bg-subtle: #E7E1FA;
+  --bg-sand: #DDD3F8;
+  --border-warm: rgba(91, 27, 196, 0.14);
+
+  --text-strong: #1B1136;
+  --text-primary: #2F2157;
+  --text-secondary: #564682;
+  --text-muted: #7F6FA8;
+
+  --violet: #6924DB;
+  --violet-soft: #E3D7FA;
+  --violet-deep: #4E16AE;
+  --btn-primary-bg: #6924DB;
+  --btn-primary-text: #FFF9FC;
+  --sage: #6924DB;
+  --sage-soft: #E3D7FA;
+  --sage-deep: #4E16AE;
 }
 
+[data-theme="sunset"],
 [data-theme="rose"] {
-  --bg-canvas: #F9F3F0;
-  --bg-card: #FFFCFA;
-  --bg-subtle: #F2E7E3;
-  --bg-sand: #EADAD4;
-  --border-warm: #E6D3CC;
-  --text-primary: #574542;
-  --text-strong: #3E2E2B;
-  --text-secondary: #75615D;
-  --text-muted: #8E7A76;
-  --sage: #A6B3A0;
-  --sage-soft: #ECF0EA;
-  --sage-deep: #53644D;
-  --rose: #D8ABA4;
-  --rose-soft: #F8EAE7;
-  --rose-deep: #8F524A;
-  --lavender: #D9CFE3;
-  --lavender-soft: #F2EDF7;
-  --lavender-deep: #6D5C82;
-  --ochre-soft: #F4EAE2;
-  --ochre-deep: #836446;
-  --btn-primary-bg: #53644D;
-  --btn-primary-text: #FFFCFA;
-  --shadow-editorial: 0 10px 28px -16px rgba(87, 65, 62, 0.10);
-  --shadow-card: 0 2px 12px -6px rgba(87, 65, 62, 0.06);
+  --bg-canvas: #FFF5F8;
+  --bg-card: #FFF9FC;
+  --bg-subtle: #FCEAF0;
+  --bg-sand: #F7D8E2;
+  --border-warm: rgba(217, 61, 67, 0.14);
+
+  --text-strong: #26133B;
+  --text-primary: #3C2456;
+  --text-secondary: #6B4D7D;
+  --text-muted: #9375A4;
+
+  --violet: #762BEE;
+  --violet-soft: #F2E4FA;
+  --violet-deep: #5B1BC4;
+  --coral: #FF686B;
+  --coral-soft: #FFE4E6;
+  --coral-deep: #C9333A;
+  --btn-primary-bg: #762BEE;
+  --btn-primary-text: #FFF9FC;
 }
 
-/* Warm Mocha Dark Mode preserving palette harmony across all 3 themes */
+/* Midnight Purple Night Surface */
 [data-dark="true"] {
-  --bg-canvas: #221D1A;
-  --bg-card: #2A2420;
-  --bg-subtle: #332B26;
-  --bg-sand: #3E342E;
-  --border-warm: #463B34;
-  --text-primary: #E7DDD3;
-  --text-strong: #FAF5EE;
-  --text-secondary: #C3B5A8;
-  --text-muted: #988A7E;
-  --sage: #9EB096;
-  --sage-soft: rgba(168, 181, 162, 0.16);
-  --sage-deep: #C4D3BD;
-  --rose: #DDB7B1;
-  --rose-soft: rgba(221, 183, 177, 0.16);
-  --rose-deep: #EAC7C2;
-  --lavender: #D8D0E4;
-  --lavender-soft: rgba(216, 208, 228, 0.16);
-  --lavender-deep: #DCD4E8;
-  --ochre-soft: rgba(232, 222, 209, 0.14);
-  --ochre-deep: #DEC7A9;
-  --btn-primary-bg: #A8B5A2;
-  --btn-primary-text: #221D1A;
-  --shadow-editorial: 0 14px 32px -18px rgba(0, 0, 0, 0.45);
-  --shadow-card: 0 4px 16px -8px rgba(0, 0, 0, 0.35);
-}
+  --bg-canvas: #160D30;
+  --bg-card: #211441;
+  --bg-subtle: #2B1B54;
+  --bg-sand: #38246A;
+  --border-warm: rgba(232, 217, 255, 0.13);
 
-[data-dark="true"][data-theme="sage"] {
-  --bg-canvas: #1E221D;
-  --bg-card: #262B24;
-  --bg-subtle: #2F352C;
-  --bg-sand: #394036;
-  --border-warm: #41493D;
-}
+  --text-strong: #FFF9FC;
+  --text-primary: #EFE6FF;
+  --text-secondary: #CBB9EC;
+  --text-muted: #9782BE;
 
-[data-dark="true"][data-theme="rose"] {
-  --bg-canvas: #241D1D;
-  --bg-card: #2D2424;
-  --bg-subtle: #372C2C;
-  --bg-sand: #433636;
-  --border-warm: #4B3C3C;
+  --violet: #9557FF;
+  --violet-soft: rgba(118, 43, 238, 0.28);
+  --violet-deep: #E8D9FF;
+  --coral: #FF686B;
+  --coral-soft: rgba(255, 104, 107, 0.20);
+  --coral-deep: #FF9C9E;
+  --indigo: #211441;
+  --indigo-soft: rgba(232, 217, 255, 0.12);
+  --indigo-deep: #FFF9FC;
+  --lavender: #E8D9FF;
+  --lavender-soft: rgba(232, 217, 255, 0.14);
+  --lavender-deep: #E8D9FF;
+
+  --sage: #9557FF;
+  --sage-soft: rgba(118, 43, 238, 0.26);
+  --sage-deep: #E8D9FF;
+  --rose: #FF686B;
+  --rose-soft: rgba(255, 104, 107, 0.20);
+  --rose-deep: #FF9C9E;
+  --ochre-soft: rgba(255, 160, 122, 0.16);
+  --ochre-deep: #FFC0A3;
+
+  --btn-primary-bg: #762BEE;
+  --btn-primary-text: #FFF9FC;
+  --btn-coral-bg: #FF686B;
+  --btn-coral-text: #FFF9FC;
+
+  --glass-surface: rgba(33, 20, 65, 0.78);
+  --glass-border: rgba(232, 217, 255, 0.18);
+  --shadow-editorial: 0 22px 48px -20px rgba(7, 3, 20, 0.65);
+  --shadow-card: 0 8px 28px -12px rgba(7, 3, 20, 0.45);
 }
 
 @layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
   html {
     font-family: var(--font-sans);
     background-color: var(--bg-canvas);
@@ -147,12 +181,12 @@
     min-height: 100dvh;
     background-color: var(--bg-canvas);
     color: var(--text-primary);
-    overflow-x: clip;
   }
 
   h1, h2, h3, h4, .font-editorial {
-    font-family: var(--font-serif);
+    font-family: var(--font-display);
     color: var(--text-strong);
+    letter-spacing: -0.02em;
   }
 
   button,
@@ -162,25 +196,115 @@
   select,
   textarea {
     &:focus-visible {
-      outline: 2px solid var(--sage-deep);
+      outline: 2px solid var(--violet);
       outline-offset: 2px;
     }
   }
 }
 
-.paper-grain {
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 240 240' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.024'/%3E%3C/svg%3E");
+/* Responsive Shell Widths (~95% desktop viewport, balanced mobile 16px side gutters) */
+.bloom-shell-frame {
+  width: 100%;
+  max-width: 1760px;
+  margin-inline: auto;
+  padding-inline: 16px;
+}
+
+@media (min-width: 768px) {
+  .bloom-shell-frame {
+    padding-inline: clamp(20px, 2.5vw, 44px);
+  }
+}
+
+.bloom-journal-measure {
+  max-width: 68ch;
+}
+
+/* Smooth glass surfaces for wallpaper-overlaid UI */
+.bloom-surface {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-warm);
+  box-shadow: var(--shadow-card);
+}
+
+.bloom-glass {
+  background-color: var(--glass-surface);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 
 .editorial-card {
   background-color: var(--bg-card);
   border: 1px solid var(--border-warm);
+  box-shadow: var(--shadow-card);
 }
 
 .editorial-card-elevated {
   background-color: var(--bg-card);
   border: 1px solid var(--border-warm);
   box-shadow: var(--shadow-editorial);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Keyframes for lightweight GPU-accelerated ambient wallpaper effects */
+@keyframes bloomDriftCloud {
+  0% { transform: translate3d(-4%, 0, 0); opacity: 0.35; }
+  50% { transform: translate3d(4%, -1.5%, 0); opacity: 0.55; }
+  100% { transform: translate3d(-4%, 0, 0); opacity: 0.35; }
+}
+
+@keyframes bloomFloatParticle {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(1); opacity: 0.25; }
+  50% { transform: translate3d(8px, -18px, 0) scale(1.2); opacity: 0.85; }
+}
+
+@keyframes bloomRainFall {
+  0% { transform: translate3d(8px, -12vh, 0); opacity: 0; }
+  15% { opacity: 0.72; }
+  85% { opacity: 0.65; }
+  100% { transform: translate3d(-14px, 110vh, 0); opacity: 0; }
+}
+
+@keyframes bloomSnowFall {
+  0% { transform: translate3d(-10px, -10vh, 0) rotate(0deg); opacity: 0; }
+  15% { opacity: 0.85; }
+  50% { transform: translate3d(14px, 50vh, 0) rotate(120deg); }
+  100% { transform: translate3d(-8px, 110vh, 0) rotate(240deg); opacity: 0; }
+}
+
+@keyframes bloomTwinkle {
+  0%, 100% { opacity: 0.22; transform: scale(0.8); }
+  50% { opacity: 0.95; transform: scale(1.25); }
+}
+
+@keyframes bloomShootingStar {
+  0% { transform: translate3d(18vw, -8vh, 0) rotate(-28deg) scaleX(0.3); opacity: 0; }
+  6% { opacity: 1; }
+  22% { transform: translate3d(-28vw, 24vh, 0) rotate(-28deg) scaleX(1.2); opacity: 0; }
+  100% { transform: translate3d(-28vw, 24vh, 0) rotate(-28deg) scaleX(1.2); opacity: 0; }
+}
+
+@keyframes bloomFireplaceGlow {
+  0%, 100% { opacity: 0.34; transform: scale(1); }
+  35% { opacity: 0.56; transform: scale(1.06); }
+  70% { opacity: 0.42; transform: scale(0.98); }
+}
+
+@keyframes bloomSteamRise {
+  0% { transform: translate3d(0, 6px, 0) scale(0.85); opacity: 0; }
+  35% { opacity: 0.45; }
+  100% { transform: translate3d(6px, -28px, 0) scale(1.3); opacity: 0; }
+}
+
+/* Pause background wallpaper & idle animations cleanly when tab is hidden */
+html[data-tab-hidden="true"] .wallpaper-anim,
+html[data-low-power="true"] .wallpaper-anim {
+  animation-play-state: paused !important;
+  transition: none !important;
 }
 
 ::-webkit-scrollbar {
@@ -198,11 +322,15 @@
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--text-muted);
+  background: var(--violet);
 }
 
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
+  }
+
+  .wallpaper-anim {
+    animation: none !important;
   }
 }

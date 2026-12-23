@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Plus, Search } from 'lucide-react';
+import { CheckCircle2, ChevronDown, Info, Plus, Search } from 'lucide-react';
 import { HabitFormModal } from '../components/habits/HabitFormModal';
 import { HabitRow } from '../components/habits/HabitRow';
 import { Button } from '../components/ui/Button';
@@ -20,6 +20,10 @@ import {
 } from '../types';
 import { cn } from '../utils/cn';
 import { getTodayKey, isHabitScheduledOnDate } from '../utils/date';
+import {
+  compareHabitsChronologically,
+  normalizeHabitTitle,
+} from '../utils/scheduling';
 
 export function HabitsPage() {
   const {
@@ -31,13 +35,13 @@ export function HabitsPage() {
     archiveHabit,
     restoreHabit,
     toggleHabitCompletion,
-    showToast,
   } = useApp();
 
   const [tab, setTab] = useState<'active' | 'archived'>('active');
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<HabitCategory | 'All'>('All');
   const [timeFilter, setTimeFilter] = useState<TimeOfDay | 'All'>('All');
+  const [showCompletedToday, setShowCompletedToday] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingHabit, setEditingHabit] = useState<Habit | null>(null);
   const [deletingHabit, setDeletingHabit] = useState<Habit | null>(null);
@@ -48,32 +52,67 @@ export function HabitsPage() {
   const activeCount = useMemo(() => habits.filter((h) => !h.archived).length, [habits]);
   const archivedCount = useMemo(() => habits.filter((h) => h.archived).length, [habits]);
 
+  const duplicateTitleCount = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const h of habits) {
+      if (h.archived) continue;
+      const key = normalizeHabitTitle(h.title);
+      if (!key) continue;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    let dupRows = 0;
+    for (const count of counts.values()) {
+      if (count > 1) dupRows += count - 1;
+    }
+    return dupRows;
+  }, [habits]);
+
   const filteredHabits = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return habits.filter((habit) => {
-      if (tab === 'active' && habit.archived) return false;
-      if (tab === 'archived' && !habit.archived) return false;
-      if (categoryFilter !== 'All' && habit.category !== categoryFilter) return false;
-      if (timeFilter !== 'All' && habit.timeOfDay !== timeFilter) return false;
-      if (q) {
-        const matchTitle = habit.title.toLowerCase().includes(q);
-        const matchDesc = (habit.description ?? '').toLowerCase().includes(q);
-        const matchCat = habit.category.toLowerCase().includes(q);
-        if (!matchTitle && !matchDesc && !matchCat) return false;
-      }
-      return true;
-    });
+    return habits
+      .filter((habit) => {
+        if (tab === 'active' && habit.archived) return false;
+        if (tab === 'archived' && !habit.archived) return false;
+        if (categoryFilter !== 'All' && habit.category !== categoryFilter) return false;
+        if (timeFilter !== 'All' && habit.timeOfDay !== timeFilter) return false;
+        if (q) {
+          const matchTitle = habit.title.toLowerCase().includes(q);
+          const matchDesc = (habit.description ?? '').toLowerCase().includes(q);
+          const matchCat = habit.category.toLowerCase().includes(q);
+          if (!matchTitle && !matchDesc && !matchCat) return false;
+        }
+        return true;
+      })
+      .sort(compareHabitsChronologically);
   }, [habits, tab, categoryFilter, timeFilter, searchQuery]);
 
+  const activeCompletedToday = useMemo(
+    () =>
+      tab === 'active'
+        ? filteredHabits.filter(
+            (h) =>
+              isHabitScheduledOnDate(h, todayKey) &&
+              isHabitCompletedOnDate(lookup, h.id, todayKey)
+          )
+        : [],
+    [tab, filteredHabits, todayKey, lookup]
+  );
+
+  const visibleMainHabits = useMemo(() => {
+    if (tab !== 'active' || activeCompletedToday.length === 0) return filteredHabits;
+    const completedIds = new Set(activeCompletedToday.map((h) => h.id));
+    return filteredHabits.filter((h) => !completedIds.has(h.id));
+  }, [tab, filteredHabits, activeCompletedToday]);
+
   return (
-    <div className="mx-auto max-w-3xl space-y-5 min-w-0">
+    <div className="space-y-5 min-w-0">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="font-editorial text-2xl sm:text-3xl font-semibold text-[var(--text-strong)]">
+          <h1 className="font-editorial text-2xl sm:text-3xl font-bold text-[var(--text-strong)]">
             Habits
           </h1>
           <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
-            Manage rituals, reminders, schedules, and archived habits.
+            Organize daily rituals, schedules, and reminders.
           </p>
         </div>
 
@@ -91,17 +130,17 @@ export function HabitsPage() {
         </Button>
       </div>
 
-      {/* Lightweight Filter Bar */}
+      {/* Filter Bar */}
       <div className="space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <div className="inline-flex rounded-xl border border-[var(--border-warm)] bg-[var(--bg-subtle)] p-1 self-start">
+          <div className="inline-flex rounded-full border border-[var(--border-warm)] bg-[var(--bg-subtle)] p-1 self-start">
             <button
               type="button"
               onClick={() => setTab('active')}
               className={cn(
-                'rounded-lg px-3 py-1 text-xs font-medium transition-colors cursor-pointer',
+                'rounded-full px-3.5 py-1 text-xs font-semibold transition-colors cursor-pointer',
                 tab === 'active'
-                  ? 'bg-[var(--bg-card)] text-[var(--text-strong)]'
+                  ? 'bg-[var(--bg-card)] text-[#762BEE] shadow-xs'
                   : 'text-[var(--text-secondary)]'
               )}
             >
@@ -111,9 +150,9 @@ export function HabitsPage() {
               type="button"
               onClick={() => setTab('archived')}
               className={cn(
-                'rounded-lg px-3 py-1 text-xs font-medium transition-colors cursor-pointer',
+                'rounded-full px-3.5 py-1 text-xs font-semibold transition-colors cursor-pointer',
                 tab === 'archived'
-                  ? 'bg-[var(--bg-card)] text-[var(--text-strong)]'
+                  ? 'bg-[var(--bg-card)] text-[#762BEE] shadow-xs'
                   : 'text-[var(--text-secondary)]'
               )}
             >
@@ -130,7 +169,7 @@ export function HabitsPage() {
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search habits..."
                 aria-label="Search habits"
-                className="w-full rounded-xl border border-[var(--border-warm)] bg-[var(--bg-card)] pl-8 pr-3 py-1.5 text-sm text-[var(--text-strong)] placeholder:text-[var(--text-muted)]"
+                className="w-full rounded-full border border-[var(--border-warm)] bg-[var(--bg-card)] pl-8 pr-3.5 py-1.5 text-sm text-[var(--text-strong)] placeholder:text-[var(--text-muted)]"
               />
             </div>
 
@@ -138,7 +177,7 @@ export function HabitsPage() {
               value={timeFilter}
               onChange={(e) => setTimeFilter(e.target.value as TimeOfDay | 'All')}
               aria-label="Filter by time of day"
-              className="rounded-xl border border-[var(--border-warm)] bg-[var(--bg-card)] px-3 py-1.5 text-xs sm:text-sm text-[var(--text-strong)]"
+              className="rounded-full border border-[var(--border-warm)] bg-[var(--bg-card)] px-3 py-1.5 text-xs sm:text-sm text-[var(--text-strong)]"
             >
               <option value="All">Any time</option>
               {TIME_OF_DAY_OPTIONS.map((t) => (
@@ -150,14 +189,14 @@ export function HabitsPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => setCategoryFilter('All')}
             className={cn(
-              'shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer',
+              'shrink-0 rounded-full border px-3 py-1 text-xs font-semibold transition-colors cursor-pointer',
               categoryFilter === 'All'
-                ? 'border-transparent bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]'
+                ? 'border-transparent bg-[#762BEE] text-[#FFF9FC]'
                 : 'border-[var(--border-warm)] bg-[var(--bg-card)] text-[var(--text-secondary)]'
             )}
           >
@@ -169,9 +208,9 @@ export function HabitsPage() {
               type="button"
               onClick={() => setCategoryFilter(category)}
               className={cn(
-                'shrink-0 rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer',
+                'shrink-0 rounded-full border px-3 py-1 text-xs font-semibold transition-colors cursor-pointer',
                 categoryFilter === category
-                  ? 'border-[var(--sage-deep)] bg-[var(--sage-soft)] text-[var(--sage-deep)]'
+                  ? 'border-[#762BEE] bg-[var(--violet-soft)] text-[var(--violet-deep)]'
                   : 'border-[var(--border-warm)] bg-[var(--bg-card)] text-[var(--text-secondary)]'
               )}
             >
@@ -181,12 +220,21 @@ export function HabitsPage() {
         </div>
       </div>
 
+      {duplicateTitleCount > 0 && tab === 'active' && (
+        <div className="flex items-start gap-2.5 rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-subtle)]/65 px-4 py-3 text-xs leading-relaxed text-[var(--text-secondary)]">
+          <Info className="h-4 w-4 shrink-0 text-[#762BEE] mt-0.5" />
+          <span>
+            You have {duplicateTitleCount} repeated habit entr{duplicateTitleCount === 1 ? 'y' : 'ies'} from an earlier setup. Existing items were kept safe — you can archive or remove extras anytime using each habit&apos;s menu.
+          </span>
+        </div>
+      )}
+
       {filteredHabits.length === 0 ? (
         <EmptyState
           title={tab === 'archived' ? 'No archived habits' : 'No habits found'}
           description={
             tab === 'archived'
-              ? 'Archived habits preserve your past consistency without crowding daily lists.'
+              ? 'Archived habits preserve your past history without crowding daily views.'
               : 'Create a new habit or adjust your filters.'
           }
           action={
@@ -209,47 +257,86 @@ export function HabitsPage() {
           }
         />
       ) : (
-        <div className="space-y-2">
-          {filteredHabits.map((habit) => {
-            const stats = calculateHabitStreaks(habit, lookup);
-            const scheduledToday = !habit.archived && isHabitScheduledOnDate(habit, todayKey);
-            const doneToday = scheduledToday && isHabitCompletedOnDate(lookup, habit.id, todayKey);
+        <div className="space-y-4">
+          {visibleMainHabits.length > 0 && (
+            <div className="space-y-2.5">
+              {visibleMainHabits.map((habit) => {
+                const stats = calculateHabitStreaks(habit, lookup);
+                const scheduledToday = !habit.archived && isHabitScheduledOnDate(habit, todayKey);
+                const doneToday =
+                  scheduledToday && isHabitCompletedOnDate(lookup, habit.id, todayKey);
 
-            return (
-              <HabitRow
-                key={habit.id}
-                habit={habit}
-                canToggle={scheduledToday}
-                completed={doneToday}
-                currentStreak={stats.currentStreak}
-                completionRate={stats.completionRate}
-                onToggle={
-                  scheduledToday
-                    ? () => {
-                        const completed = toggleHabitCompletion(habit.id, todayKey);
-                        if (completed) {
-                          showToast({
-                            title: 'Completed today',
-                            description: `"${habit.title}" marked done.`,
-                            variant: 'sage',
-                            actionLabel: 'Undo',
-                            onAction: () => toggleHabitCompletion(habit.id, todayKey),
-                          });
-                        }
-                      }
-                    : undefined
-                }
-                onEdit={() => {
-                  setEditingHabit(habit);
-                  setModalOpen(true);
-                }}
-                onArchiveToggle={() =>
-                  habit.archived ? restoreHabit(habit.id) : archiveHabit(habit.id)
-                }
-                onDelete={() => setDeletingHabit(habit)}
-              />
-            );
-          })}
+                return (
+                  <HabitRow
+                    key={habit.id}
+                    habit={habit}
+                    canToggle={scheduledToday}
+                    completed={doneToday}
+                    currentStreak={stats.currentStreak}
+                    completionRate={stats.completionRate}
+                    onToggle={
+                      scheduledToday ? () => toggleHabitCompletion(habit.id, todayKey) : undefined
+                    }
+                    onEdit={() => {
+                      setEditingHabit(habit);
+                      setModalOpen(true);
+                    }}
+                    onArchiveToggle={() =>
+                      habit.archived ? restoreHabit(habit.id) : archiveHabit(habit.id)
+                    }
+                    onDelete={() => setDeletingHabit(habit)}
+                  />
+                );
+              })}
+            </div>
+          )}
+
+          {activeCompletedToday.length > 0 && (
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setShowCompletedToday((v) => !v)}
+                aria-expanded={showCompletedToday}
+                className="w-full flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-subtle)]/55 px-4 py-2.5 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-strong)] transition-colors cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-[#762BEE]" />
+                  <span>Completed today ({activeCompletedToday.length})</span>
+                </span>
+                <ChevronDown
+                  className={cn(
+                    'h-4 w-4 transition-transform duration-200',
+                    showCompletedToday && 'rotate-180'
+                  )}
+                />
+              </button>
+
+              {showCompletedToday && (
+                <div className="space-y-2.5">
+                  {activeCompletedToday.map((habit) => {
+                    const stats = calculateHabitStreaks(habit, lookup);
+                    return (
+                      <HabitRow
+                        key={habit.id}
+                        habit={habit}
+                        canToggle
+                        completed
+                        currentStreak={stats.currentStreak}
+                        completionRate={stats.completionRate}
+                        onToggle={() => toggleHabitCompletion(habit.id, todayKey)}
+                        onEdit={() => {
+                          setEditingHabit(habit);
+                          setModalOpen(true);
+                        }}
+                        onArchiveToggle={() => archiveHabit(habit.id)}
+                        onDelete={() => setDeletingHabit(habit)}
+                      />
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -260,11 +347,12 @@ export function HabitsPage() {
           setEditingHabit(null);
         }}
         initialHabit={editingHabit}
-        onSave={(draft) => {
+        existingHabits={habits}
+        onSave={async (draft) => {
           if (editingHabit) {
-            editHabit(editingHabit.id, draft);
+            await editHabit(editingHabit.id, draft);
           } else {
-            createHabit(draft);
+            await createHabit(draft);
           }
         }}
       />
@@ -275,13 +363,13 @@ export function HabitsPage() {
         title="Delete habit?"
         description={
           deletingHabit
-            ? `Permanently delete "${deletingHabit.title}" and its completion history? Archiving preserves past analytics.`
+            ? `Permanently delete "${deletingHabit.title}" and its completion history? Archiving keeps past insights intact.`
             : ''
         }
         confirmLabel="Delete permanently"
         onConfirm={() => {
           if (deletingHabit) {
-            deleteHabit(deletingHabit.id);
+            void deleteHabit(deletingHabit.id);
           }
         }}
       />

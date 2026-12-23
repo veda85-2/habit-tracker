@@ -2,59 +2,37 @@ import { useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   ArrowRight,
-  BookHeart,
+  BookOpenText,
   CalendarDays,
   Check,
-  LineChart,
+  Image as ImageIcon,
   Menu,
+  Play,
   Sparkles,
-  Sprout,
+  Timer,
   X,
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
-import {
-  BloomLogo,
-  BotanicalPressedFloral,
-  BotanicalSprig,
-} from '../components/botanical/BotanicalIllustrations';
-import { CircularProgress } from '../components/dashboard/CircularProgress';
+import { BloomLogo } from '../components/botanical/BotanicalIllustrations';
+import { AnimeCompanion } from '../components/companion/AnimeCompanion';
 import { OfflineBanner } from '../components/pwa/OfflineBanner';
 import { Button } from '../components/ui/Button';
+import { WallpaperStage } from '../components/wallpaper/WallpaperStage';
 import { useAuth } from '../contexts/AuthContext';
+import { DEFAULT_WALLPAPER_PREFERENCES } from '../services/wallpaperCatalog';
 import { cn } from '../utils/cn';
 
 const PREVIEW_HABITS = [
-  {
-    id: 'p1',
-    title: 'Morning Reflection & Tea',
-    category: 'Personal Development',
-    time: 'Morning',
-  },
-  {
-    id: 'p2',
-    title: 'Solve 1 Algorithm Problem',
-    category: 'Coding and DSA',
-    time: 'Morning',
-  },
-  {
-    id: 'p3',
-    title: '30-Min Outdoor Walk',
-    category: 'Health and Fitness',
-    time: 'Afternoon',
-  },
-  {
-    id: 'p4',
-    title: 'Curiosity Lab Sketch',
-    category: 'Daily Curiosity Lab',
-    time: 'Evening',
-  },
+  { id: 'p1', title: 'Morning Reflection & Tea', time: '8:00 AM' },
+  { id: 'p2', title: 'Network Analysis Revision', time: '4:00 PM' },
+  { id: 'p3', title: '30-Min Evening Walk', time: '7:15 PM' },
 ];
 
 export function LandingPage() {
   const navigate = useNavigate();
   const { enterDemoMode, supabaseConfigured, mode } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [previewChecked, setPreviewChecked] = useState<string[]>(['p1', 'p2']);
+  const [previewChecked, setPreviewChecked] = useState<string[]>(['p1']);
   const [previewTab, setPreviewTab] = useState<'today' | 'journal'>('today');
 
   const togglePreviewHabit = (id: string) => {
@@ -63,44 +41,42 @@ export function LandingPage() {
     );
   };
 
-  const previewRate = Math.round((previewChecked.length / PREVIEW_HABITS.length) * 100);
-
   const handleEnterDemo = () => {
     enterDemoMode();
     navigate('/dashboard');
   };
 
   return (
-    <div className="min-h-dvh bg-[var(--bg-canvas)] paper-grain flex flex-col">
+    <div className="min-h-dvh bg-[var(--bg-canvas)] flex flex-col">
       <OfflineBanner />
 
       {/* Header Navigation */}
-      <header className="sticky top-0 z-30 border-b border-[var(--border-warm)] bg-[var(--bg-canvas)]/92 backdrop-blur-xs">
+      <header className="sticky top-0 z-30 border-b border-[var(--border-warm)] bg-[var(--glass-surface)] backdrop-blur-md">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6 lg:px-8">
           <Link to="/" aria-label="Bloom Home">
             <BloomLogo size="md" />
           </Link>
 
-          <nav aria-label="Landing navigation" className="hidden md:flex items-center gap-7 text-sm">
+          <nav aria-label="Landing navigation" className="hidden md:flex items-center gap-7 text-sm font-semibold">
             <a
               href="#preview"
-              className="text-[var(--text-secondary)] hover:text-[var(--text-strong)] transition-colors"
+              className="text-[var(--text-secondary)] hover:text-[#762BEE] transition-colors"
             >
-              Preview
+              World Preview
             </a>
             <a
               href="#features"
-              className="text-[var(--text-secondary)] hover:text-[var(--text-strong)] transition-colors"
+              className="text-[var(--text-secondary)] hover:text-[#762BEE] transition-colors"
             >
-              Philosophy
+              Experience
             </a>
             {!supabaseConfigured && (
               <button
                 type="button"
                 onClick={handleEnterDemo}
-                className="text-[var(--sage-deep)] font-medium hover:underline underline-offset-4 cursor-pointer"
+                className="text-[#762BEE] hover:underline underline-offset-4 cursor-pointer"
               >
-                Interactive Demo
+                Try Interactive Demo
               </button>
             )}
           </nav>
@@ -133,7 +109,7 @@ export function LandingPage() {
             onClick={() => setMobileMenuOpen((v) => !v)}
             aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
             aria-expanded={mobileMenuOpen}
-            className="md:hidden rounded-xl border border-[var(--border-warm)] bg-[var(--bg-card)] p-2 text-[var(--text-strong)] cursor-pointer"
+            className="md:hidden rounded-full border border-[var(--border-warm)] bg-[var(--bg-card)] p-2 text-[var(--text-strong)] cursor-pointer"
           >
             {mobileMenuOpen ? <X className="h-4.5 w-4.5" /> : <Menu className="h-4.5 w-4.5" />}
           </button>
@@ -141,20 +117,20 @@ export function LandingPage() {
 
         {mobileMenuOpen && (
           <div className="md:hidden border-t border-[var(--border-warm)] bg-[var(--bg-card)] px-4 py-4 space-y-3">
-            <div className="flex flex-col gap-2 text-sm">
+            <div className="flex flex-col gap-2 text-sm font-semibold">
               <a
                 href="#preview"
                 onClick={() => setMobileMenuOpen(false)}
                 className="rounded-xl px-3 py-2 text-[var(--text-strong)] hover:bg-[var(--bg-subtle)]"
               >
-                Interactive Preview
+                World Preview
               </a>
               <a
                 href="#features"
                 onClick={() => setMobileMenuOpen(false)}
                 className="rounded-xl px-3 py-2 text-[var(--text-strong)] hover:bg-[var(--bg-subtle)]"
               >
-                Features & Design
+                Experience
               </a>
             </div>
             <div className="grid grid-cols-2 gap-2 pt-1">
@@ -191,11 +167,8 @@ export function LandingPage() {
       </header>
 
       <main className="flex-1">
-        {/* Hero & Interactive Product Preview */}
+        {/* Hero & Interactive Companion World Preview */}
         <section id="preview" className="relative overflow-hidden py-10 sm:py-16 lg:py-20">
-          <BotanicalSprig className="hidden lg:block absolute -left-8 top-6 h-52 w-60 opacity-45" />
-          <BotanicalPressedFloral className="hidden md:block absolute right-8 top-10 h-36 w-36 opacity-50" />
-
           <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
               {/* Hero Copy */}
@@ -205,24 +178,25 @@ export function LandingPage() {
                 transition={{ duration: 0.45 }}
                 className="lg:col-span-6 space-y-6"
               >
-                <div className="inline-flex items-center gap-2 rounded-full border border-[var(--border-warm)] bg-[var(--bg-card)] px-3.5 py-1.5 text-xs font-medium text-[var(--sage-deep)] shadow-2xs">
-                  <Sprout className="h-3.5 w-3.5" />
-                  <span>Personal Habit Planner &amp; Journal</span>
+                <div className="inline-flex items-center gap-2 rounded-full bg-[var(--violet-soft)] px-3.5 py-1.5 text-xs font-bold text-[#762BEE]">
+                  <Sparkles className="h-3.5 w-3.5 text-[#FF686B]" />
+                  <span>Anime Productivity Companion &amp; Diary</span>
                 </div>
 
                 <div className="space-y-3">
-                  <p className="font-[family-name:var(--font-hand)] text-2xl sm:text-3xl text-[var(--rose-deep)]">
+                  <h1 className="font-editorial text-4xl sm:text-5xl font-extrabold tracking-tight leading-[1.12] text-[var(--text-strong)]">
+                    Enter your peaceful{' '}
+                    <span className="text-[#762BEE]">focus world</span> every day.
+                  </h1>
+                  <p className="text-sm sm:text-base font-bold text-[#FF686B]">
                     Small steps. Meaningful growth.
                   </p>
-                  <h1 className="font-editorial text-3xl sm:text-5xl font-semibold tracking-tight leading-[1.14] text-[var(--text-strong)]">
-                    A calm paper-inspired rhythm for the life you are building.
-                  </h1>
                 </div>
 
                 <p className="text-base sm:text-lg leading-relaxed text-[var(--text-secondary)] max-w-xl">
-                  Bloom brings together mindful habit rituals, honest consistency analytics, and
-                  unhurried daily journaling—designed like your favorite linen notebook, never a
-                  noisy dashboard.
+                  Animated worlds, an attentive study companion, distraction-free focus blocks,
+                  clean schedules, and a private mood diary built to feel calm on both mobile
+                  and desktop.
                 </p>
 
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-1">
@@ -245,58 +219,78 @@ export function LandingPage() {
                       {supabaseConfigured && mode === 'authenticated' ? 'Open Bloom' : 'Get Started'}
                     </Button>
                   </Link>
+
                   {!supabaseConfigured && (
                     <Button
-                      variant="secondary"
+                      variant="coral"
                       size="lg"
                       onClick={handleEnterDemo}
-                      leftIcon={<Sparkles className="h-4 w-4 text-[var(--sage-deep)]" />}
+                      leftIcon={<Play className="h-4 w-4 fill-current" />}
                       className="w-full sm:w-auto"
                     >
-                      Try Demo Workspace
+                      Preview Workspace
                     </Button>
                   )}
+
                   {(!supabaseConfigured || mode !== 'authenticated') && (
                     <Link to="/auth/login" className="w-full sm:w-auto">
-                      <Button variant="ghost" size="lg" className="w-full sm:w-auto">
+                      <Button variant="secondary" size="lg" className="w-full sm:w-auto">
                         Login
                       </Button>
                     </Link>
                   )}
                 </div>
-
-                <p className="text-xs text-[var(--text-muted)]">
-                  {supabaseConfigured
-                    ? 'Protected by Supabase Authentication and Postgres Row Level Security.'
-                    : 'Running in Demo Mode without backend keys. Set VITE_SUPABASE_URL & VITE_SUPABASE_PUBLISHABLE_KEY to enable cloud sync.'}
-                </p>
               </motion.div>
 
-              {/* Interactive Product Preview */}
+              {/* Interactive Scene Preview */}
               <motion.div
                 initial={{ opacity: 0, y: 18 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.5, delay: 0.08 }}
-                className="lg:col-span-6"
+                className="lg:col-span-6 space-y-4"
               >
-                <div className="rounded-3xl border border-[var(--border-warm)] bg-[var(--bg-card)] p-4 sm:p-6 shadow-[var(--shadow-editorial)] space-y-5">
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-warm)] pb-4">
-                    <div>
-                      <p className="font-[family-name:var(--font-hand)] text-lg text-[var(--sage-deep)] leading-none">
-                        Interactive preview · tap to check off
+                <WallpaperStage
+                  preferences={DEFAULT_WALLPAPER_PREFERENCES}
+                  context="home"
+                  className="rounded-3xl shadow-[var(--shadow-editorial)] p-5 sm:p-6"
+                >
+                  <div className="flex items-center justify-between gap-4 text-[#FFF9FC]">
+                    <div className="space-y-2">
+                      <span className="inline-block rounded-full bg-[#211441]/70 px-3 py-1 text-[11px] font-semibold text-[#E8D9FF] backdrop-blur-xs">
+                        4:00 PM · Next session
+                      </span>
+                      <p className="font-editorial text-xl sm:text-2xl font-extrabold">
+                        Network Analysis
                       </p>
-                      <h2 className="mt-1 font-editorial text-xl font-semibold text-[var(--text-strong)]">
-                        Tuesday Sanctuary
-                      </h2>
+                      <Button
+                        variant="coral"
+                        size="sm"
+                        onClick={() =>
+                          navigate(supabaseConfigured ? '/auth/login' : '/dashboard')
+                        }
+                        leftIcon={<Play className="h-3.5 w-3.5 fill-current" />}
+                      >
+                        Start Focus
+                      </Button>
                     </div>
-                    <div className="inline-flex rounded-xl border border-[var(--border-warm)] bg-[var(--bg-subtle)] p-1">
+                    <AnimeCompanion state="waving" size="lg" />
+                  </div>
+                </WallpaperStage>
+
+                {/* Interactive Checklist / Journal Preview */}
+                <div className="bloom-surface rounded-3xl p-4 sm:p-5 space-y-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#762BEE]">
+                      Interactive preview
+                    </span>
+                    <div className="inline-flex rounded-full bg-[var(--bg-subtle)] p-1">
                       <button
                         type="button"
                         onClick={() => setPreviewTab('today')}
                         className={cn(
-                          'rounded-lg px-3 py-1 text-xs font-medium transition-colors cursor-pointer',
+                          'rounded-full px-3 py-1 text-xs font-semibold transition-colors cursor-pointer',
                           previewTab === 'today'
-                            ? 'bg-[var(--bg-card)] text-[var(--text-strong)] shadow-2xs'
+                            ? 'bg-[#762BEE] text-[#FFF9FC]'
                             : 'text-[var(--text-secondary)]'
                         )}
                       >
@@ -306,9 +300,9 @@ export function LandingPage() {
                         type="button"
                         onClick={() => setPreviewTab('journal')}
                         className={cn(
-                          'rounded-lg px-3 py-1 text-xs font-medium transition-colors cursor-pointer',
+                          'rounded-full px-3 py-1 text-xs font-semibold transition-colors cursor-pointer',
                           previewTab === 'journal'
-                            ? 'bg-[var(--bg-card)] text-[var(--text-strong)] shadow-2xs'
+                            ? 'bg-[#762BEE] text-[#FFF9FC]'
                             : 'text-[var(--text-secondary)]'
                         )}
                       >
@@ -318,84 +312,62 @@ export function LandingPage() {
                   </div>
 
                   {previewTab === 'today' ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-5 items-center">
-                      <div className="sm:col-span-4 flex flex-col items-center justify-center rounded-2xl bg-[var(--bg-subtle)]/60 p-4 border border-[var(--border-warm)]">
-                        <CircularProgress
-                          completed={previewChecked.length}
-                          total={PREVIEW_HABITS.length}
-                          percentage={previewRate}
-                          size={112}
-                          strokeWidth={8}
-                        />
-                        <span className="mt-2.5 text-xs font-medium text-[var(--text-secondary)]">
-                          Daily bloom
-                        </span>
-                      </div>
-
-                      <div className="sm:col-span-8 space-y-2.5">
-                        {PREVIEW_HABITS.map((habit) => {
-                          const done = previewChecked.includes(habit.id);
-                          return (
-                            <button
-                              key={habit.id}
-                              type="button"
-                              onClick={() => togglePreviewHabit(habit.id)}
-                              aria-pressed={done}
-                              className={cn(
-                                'w-full flex items-center gap-3 rounded-2xl border px-3.5 py-2.5 text-left transition-all cursor-pointer',
-                                done
-                                  ? 'border-[#C8D3C3] bg-[var(--sage-soft)]/55'
-                                  : 'border-[var(--border-warm)] bg-[var(--bg-card)] hover:bg-[var(--bg-subtle)]/50'
-                              )}
-                            >
+                    <div className="space-y-2">
+                      {PREVIEW_HABITS.map((habit) => {
+                        const done = previewChecked.includes(habit.id);
+                        return (
+                          <button
+                            key={habit.id}
+                            type="button"
+                            onClick={() => togglePreviewHabit(habit.id)}
+                            aria-pressed={done}
+                            className={cn(
+                              'w-full flex items-center justify-between gap-3 rounded-2xl px-3.5 py-2.5 text-left transition-colors cursor-pointer',
+                              done
+                                ? 'bg-[var(--violet-soft)]/65'
+                                : 'bg-[var(--bg-subtle)]/45 hover:bg-[var(--bg-subtle)]'
+                            )}
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
                               <span
                                 className={cn(
-                                  'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2 transition-colors',
+                                  'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border-2',
                                   done
-                                    ? 'border-[var(--sage-deep)] bg-[var(--sage)] text-[#FFFDF9]'
-                                    : 'border-[var(--border-warm)] bg-white'
+                                    ? 'border-[#762BEE] bg-[#762BEE] text-[#FFF9FC]'
+                                    : 'border-[var(--border-warm)] bg-[var(--bg-card)]'
                                 )}
                               >
                                 {done && <Check className="h-3 w-3 stroke-[2.5]" />}
                               </span>
-                              <div className="min-w-0 flex-1">
-                                <p
-                                  className={cn(
-                                    'text-sm font-medium truncate',
-                                    done
-                                      ? 'line-through text-[var(--text-muted)]'
-                                      : 'text-[var(--text-strong)]'
-                                  )}
-                                >
-                                  {habit.title}
-                                </p>
-                                <p className="text-[11px] text-[var(--text-secondary)] truncate">
-                                  {habit.category} · {habit.time}
-                                </p>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
+                              <span
+                                className={cn(
+                                  'text-sm font-semibold truncate',
+                                  done
+                                    ? 'line-through text-[var(--text-muted)]'
+                                    : 'text-[var(--text-strong)]'
+                                )}
+                              >
+                                {habit.title}
+                              </span>
+                            </div>
+                            <span className="text-xs font-semibold text-[var(--text-muted)]">
+                              {habit.time}
+                            </span>
+                          </button>
+                        );
+                      })}
                     </div>
                   ) : (
-                    <div className="rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-subtle)]/45 p-5 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--rose-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--rose-deep)]">
-                          Mood: Peaceful
-                        </span>
-                        <span className="font-[family-name:var(--font-hand)] text-base text-[var(--text-muted)]">
-                          Evening note
-                        </span>
-                      </div>
-                      <p className="text-sm leading-relaxed text-[var(--text-primary)]">
-                        “Took 15 minutes before lunch for a quiet walk without headphones. Noticing
-                        how much steadier afternoon deep work feels when mornings begin unhurried.”
+                    <div className="rounded-2xl bg-[var(--bg-subtle)]/55 p-4 space-y-2">
+                      <span className="inline-block rounded-full bg-[var(--violet-soft)] px-2.5 py-0.5 text-xs font-bold text-[#762BEE]">
+                        Calm · Wednesday
+                      </span>
+                      <p className="text-sm font-bold text-[var(--text-strong)]">
+                        A little win
                       </p>
-                      <div className="pt-2 border-t border-[var(--border-warm)] text-xs text-[var(--text-secondary)]">
-                        <span className="font-medium text-[var(--text-strong)]">Grateful for:</span>{' '}
-                        Warm sunlight across the desk · Unrushed focus
-                      </div>
+                      <p className="text-xs italic leading-relaxed text-[var(--text-secondary)]">
+                        I finally explained Thevenin&apos;s theorem without looking at my notes.
+                      </p>
                     </div>
                   )}
                 </div>
@@ -407,64 +379,62 @@ export function LandingPage() {
         {/* Feature Highlights */}
         <section
           id="features"
-          className="border-t border-[var(--border-warm)] bg-[var(--bg-card)]/65 py-14 sm:py-20"
+          className="border-t border-[var(--border-warm)] bg-[var(--bg-card)]/75 py-14 sm:py-20"
         >
           <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8 space-y-10">
-            <div className="max-w-2xl space-y-2.5">
-              <p className="font-[family-name:var(--font-hand)] text-2xl text-[var(--sage-deep)]">
-                Thoughtful by design
-              </p>
-              <h2 className="font-editorial text-2xl sm:text-4xl font-semibold text-[var(--text-strong)]">
-                Built around gentle consistency, not rigid perfection.
+            <div className="max-w-2xl space-y-2">
+              <p className="text-sm font-bold text-[#762BEE]">Designed to feel alive</p>
+              <h2 className="font-editorial text-2xl sm:text-4xl font-extrabold text-[var(--text-strong)]">
+                Warm anime worlds paired with focused daily clarity.
               </h2>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
               {[
                 {
-                  icon: Sprout,
-                  title: 'Tailored Daily Rhythms',
+                  icon: ImageIcon,
+                  title: 'Living Wallpapers',
                   description:
-                    'Schedule daily rituals or specific weekdays across Academics, AI Engineering, Wellness, and Curiosity Lab.',
-                  tint: 'bg-[var(--sage-soft)] text-[var(--sage-deep)]',
+                    'Switch between Sunset Dreams, Rainy Tokyo, Midnight Galaxy, Winter Cabin, or upload your own study scene.',
+                  tint: 'bg-[var(--violet-soft)] text-[#762BEE]',
+                },
+                {
+                  icon: Timer,
+                  title: 'Fullscreen Focus Mode',
+                  description:
+                    'Your companion studies right beside a crisp countdown timer, Pomodoro breaks, and ambient lo-fi chimes.',
+                  tint: 'bg-[var(--coral-soft)] text-[#D93D43]',
                 },
                 {
                   icon: CalendarDays,
-                  title: 'Honest Heatmap Calendar',
+                  title: 'Vertical Daily Timeline',
                   description:
-                    'Monthly completion heatmaps respect habit start dates and rest days—future days never count against you.',
-                  tint: 'bg-[var(--rose-soft)] text-[var(--rose-deep)]',
+                    'Plan habits, timed blocks, deadlines, and events cleanly across weekly and monthly views.',
+                  tint: 'bg-[var(--indigo-soft)] text-[var(--indigo-deep)]',
                 },
                 {
-                  icon: LineChart,
-                  title: 'Real Derived Insights',
+                  icon: BookOpenText,
+                  title: 'Auto-Saving Diary',
                   description:
-                    'Every streak, category percentage, and consistency chart is computed live from your actual check-ins.',
-                  tint: 'bg-[var(--lavender-soft)] text-[var(--lavender-deep)]',
-                },
-                {
-                  icon: BookHeart,
-                  title: 'Mood & Gratitude Journal',
-                  description:
-                    'Check in with your mood, capture daily reflections, and search past gratitude notes in one peaceful space.',
-                  tint: 'bg-[var(--ochre-soft)] text-[var(--ochre-deep)]',
+                    'Mood-matched illustrations, daily achievements, gratitude notes, and optional PIN privacy lock.',
+                  tint: 'bg-[var(--violet-soft)] text-[#762BEE]',
                 },
               ].map((feature) => {
                 const Icon = feature.icon;
                 return (
                   <div
                     key={feature.title}
-                    className="rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-card)] p-5 sm:p-6 shadow-[var(--shadow-card)] space-y-3"
+                    className="bloom-surface rounded-3xl p-5 sm:p-6 space-y-3"
                   >
                     <div
                       className={cn(
-                        'inline-flex h-10 w-10 items-center justify-center rounded-xl',
+                        'inline-flex h-10 w-10 items-center justify-center rounded-2xl',
                         feature.tint
                       )}
                     >
                       <Icon className="h-5 w-5" />
                     </div>
-                    <h3 className="font-editorial text-lg font-semibold text-[var(--text-strong)]">
+                    <h3 className="font-editorial text-lg font-bold text-[var(--text-strong)]">
                       {feature.title}
                     </h3>
                     <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
@@ -485,21 +455,12 @@ export function LandingPage() {
             <span>· Small steps. Meaningful growth.</span>
           </div>
           <div className="flex flex-wrap items-center gap-4">
-            <Link to="/auth/login" className="hover:text-[var(--text-strong)]">
+            <Link to="/auth/login" className="hover:text-[#762BEE]">
               Sign in
             </Link>
-            <Link to="/auth/signup" className="hover:text-[var(--text-strong)]">
+            <Link to="/auth/signup" className="hover:text-[#762BEE]">
               Create account
             </Link>
-            {!supabaseConfigured && (
-              <button
-                type="button"
-                onClick={handleEnterDemo}
-                className="text-[var(--sage-deep)] font-medium hover:underline cursor-pointer"
-              >
-                Demo Mode
-              </button>
-            )}
           </div>
         </div>
       </footer>

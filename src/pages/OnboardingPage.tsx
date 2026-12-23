@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Plus, Sparkles, X } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
@@ -35,7 +35,7 @@ const STARTER_HABITS: Array<HabitDraft & { id: string }> = [
     description: 'Start softly before checking messages.',
     category: 'Personal Development',
     icon: 'Coffee',
-    color: 'rose',
+    color: 'coral',
     frequency: 'daily',
     weekdays: [0, 1, 2, 3, 4, 5, 6],
     timeOfDay: 'Morning',
@@ -47,7 +47,7 @@ const STARTER_HABITS: Array<HabitDraft & { id: string }> = [
     description: 'One focused problem or clean concept review.',
     category: 'Coding and DSA',
     icon: 'Code2',
-    color: 'sage',
+    color: 'violet',
     frequency: 'weekdays',
     weekdays: [1, 2, 3, 4, 5],
     timeOfDay: 'Morning',
@@ -71,7 +71,7 @@ const STARTER_HABITS: Array<HabitDraft & { id: string }> = [
     description: 'Step outside for fresh air and movement.',
     category: 'Health and Fitness',
     icon: 'HeartPulse',
-    color: 'sage',
+    color: 'violet',
     frequency: 'daily',
     weekdays: [0, 1, 2, 3, 4, 5, 6],
     timeOfDay: 'Afternoon',
@@ -83,7 +83,7 @@ const STARTER_HABITS: Array<HabitDraft & { id: string }> = [
     description: 'Jot down one fascinating idea learned today.',
     category: 'Daily Curiosity Lab',
     icon: 'Compass',
-    color: 'ochre',
+    color: 'indigo',
     frequency: 'daily',
     weekdays: [0, 1, 2, 3, 4, 5, 6],
     timeOfDay: 'Evening',
@@ -102,6 +102,7 @@ export function OnboardingPage() {
   );
   const [nameError, setNameError] = useState('');
   const [saving, setSaving] = useState(false);
+  const finishLockRef = useRef(false);
 
   const [selectedGoals, setSelectedGoals] = useState<string[]>([
     'Build deep daily study focus',
@@ -182,9 +183,21 @@ export function OnboardingPage() {
   };
 
   const handleFinish = async () => {
+    if (finishLockRef.current) return;
+    finishLockRef.current = true;
+
+    const freshStartDate = getTodayKey();
+    const seen = new Set<string>();
     const chosenStarters: HabitDraft[] = STARTER_HABITS.filter((h) =>
       selectedStarterIds.includes(h.id)
-    ).map(({ id: _id, ...rest }) => rest);
+    ).map(({ id: _id, ...rest }) => ({ ...rest, startDate: freshStartDate }));
+
+    const uniqueDrafts = [...customHabits, ...chosenStarters].filter((draft) => {
+      const normalized = draft.title.trim().replace(/\s+/g, ' ').toLowerCase();
+      if (!normalized || seen.has(normalized)) return false;
+      seen.add(normalized);
+      return true;
+    });
 
     setSaving(true);
     try {
@@ -192,7 +205,7 @@ export function OnboardingPage() {
         preferredName: preferredName.trim() || 'Friend',
         personalGoals: selectedGoals,
         focusCategories: selectedCategories,
-        initialHabits: [...customHabits, ...chosenStarters],
+        initialHabits: uniqueDrafts,
         includeSampleHistory: supabaseConfigured ? false : includeSampleHistory,
       });
       if (!supabaseConfigured) {
@@ -200,6 +213,7 @@ export function OnboardingPage() {
       }
       navigate('/dashboard', { replace: true });
     } catch (err) {
+      finishLockRef.current = false;
       showToast({
         title: 'Could not complete onboarding',
         description: err instanceof Error ? err.message : 'Please try again.',

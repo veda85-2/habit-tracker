@@ -15,7 +15,7 @@ export function HabitCheckbox({
   checked,
   onToggle,
   label,
-  color = 'sage',
+  color = 'violet',
   disabled = false,
 }: HabitCheckboxProps) {
   const token = HABIT_COLOR_TOKENS[color];
@@ -35,17 +35,17 @@ export function HabitCheckbox({
       <span
         style={{
           backgroundColor: checked ? token.swatch : 'transparent',
-          borderColor: checked ? token.text : 'var(--border-warm)',
+          borderColor: checked ? token.swatch : 'var(--border-warm)',
         }}
         className={cn(
           'flex h-6 w-6 items-center justify-center rounded-full border-2 transition-colors duration-200',
-          !checked && 'bg-[var(--bg-card)] hover:border-[var(--sage-deep)]'
+          !checked && 'bg-[var(--bg-card)] hover:border-[#762BEE]'
         )}
       >
         {checked && (
           <motion.svg
             viewBox="0 0 16 16"
-            className="h-3.5 w-3.5 text-[#FFFDF9]"
+            className="h-3.5 w-3.5 text-[#FFF9FC]"
             fill="none"
             initial={{ scale: 0.6, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
@@ -54,7 +54,7 @@ export function HabitCheckbox({
             <motion.path
               d="M3.5 8.5L6.5 11.5L12.5 5"
               stroke="currentColor"
-              strokeWidth="2.1"
+              strokeWidth="2.2"
               strokeLinecap="round"
               strokeLinejoin="round"
               initial={{ pathLength: 0 }}

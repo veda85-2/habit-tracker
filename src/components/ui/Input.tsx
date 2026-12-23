@@ -23,7 +23,7 @@ export function InputField({
     <div className="space-y-1.5">
       <label
         htmlFor={inputId}
-        className="block text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]"
+        className="block text-xs font-semibold tracking-wide text-[var(--text-secondary)]"
       >
         {label}
       </label>
@@ -33,10 +33,10 @@ export function InputField({
           aria-invalid={Boolean(error)}
           aria-describedby={error ? `${inputId}-error` : hint ? `${inputId}-hint` : undefined}
           className={cn(
-            'w-full rounded-xl border bg-[var(--bg-card)] px-3.5 py-2.5 text-sm text-[var(--text-strong)] placeholder:text-[var(--text-muted)] transition-colors',
+            'w-full rounded-2xl border bg-[var(--bg-card)] px-3.5 py-2.5 text-sm text-[var(--text-strong)] placeholder:text-[var(--text-muted)] transition-colors',
             error
-              ? 'border-[#B6645C] focus-visible:outline-[#9E4F47]'
-              : 'border-[var(--border-warm)] hover:border-[#CFC1AE]',
+              ? 'border-[#FF686B] focus-visible:outline-[#D93D43]'
+              : 'border-[var(--border-warm)] hover:border-[#762BEE]/35',
             rightAdornment ? 'pr-11' : '',
             className
           )}
@@ -47,7 +47,7 @@ export function InputField({
         )}
       </div>
       {error && (
-        <p id={`${inputId}-error`} className="text-xs text-[#9E4F47]">
+        <p id={`${inputId}-error`} className="text-xs text-[#D93D43]">
           {error}
         </p>
       )}
@@ -79,7 +79,7 @@ export function TextAreaField({
     <div className="space-y-1.5">
       <label
         htmlFor={fieldId}
-        className="block text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]"
+        className="block text-xs font-semibold tracking-wide text-[var(--text-secondary)]"
       >
         {label}
       </label>
@@ -87,13 +87,13 @@ export function TextAreaField({
         id={fieldId}
         aria-invalid={Boolean(error)}
         className={cn(
-          'w-full rounded-xl border bg-[var(--bg-card)] px-3.5 py-2.5 text-sm text-[var(--text-strong)] placeholder:text-[var(--text-muted)] transition-colors resize-y min-h-[88px]',
-          error ? 'border-[#B6645C]' : 'border-[var(--border-warm)] hover:border-[#CFC1AE]',
+          'w-full rounded-2xl border bg-[var(--bg-card)] px-3.5 py-2.5 text-sm text-[var(--text-strong)] placeholder:text-[var(--text-muted)] transition-colors resize-y min-h-[88px]',
+          error ? 'border-[#FF686B]' : 'border-[var(--border-warm)] hover:border-[#762BEE]/35',
           className
         )}
         {...props}
       />
-      {error && <p className="text-xs text-[#9E4F47]">{error}</p>}
+      {error && <p className="text-xs text-[#D93D43]">{error}</p>}
       {!error && hint && <p className="text-xs text-[var(--text-muted)]">{hint}</p>}
     </div>
   );

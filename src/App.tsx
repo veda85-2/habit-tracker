@@ -34,6 +34,18 @@ const VerifyEmailPage = lazy(() =>
 const DashboardPage = lazy(() =>
   import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage }))
 );
+const JourneyPage = lazy(() =>
+  import('./pages/JourneyPage').then((m) => ({ default: m.JourneyPage }))
+);
+const MyRoomPage = lazy(() =>
+  import('./pages/MyRoomPage').then((m) => ({ default: m.MyRoomPage }))
+);
+const BreakRoomPage = lazy(() =>
+  import('./pages/BreakRoomPage').then((m) => ({ default: m.BreakRoomPage }))
+);
+const MusicPage = lazy(() =>
+  import('./pages/MusicPage').then((m) => ({ default: m.MusicPage }))
+);
 const HabitsPage = lazy(() =>
   import('./pages/HabitsPage').then((m) => ({ default: m.HabitsPage }))
 );
@@ -97,6 +109,10 @@ export function App() {
                   }
                 >
                   <Route path="/dashboard" element={<DashboardPage />} />
+                  <Route path="/journey" element={<JourneyPage />} />
+                  <Route path="/room" element={<MyRoomPage />} />
+                  <Route path="/break-room" element={<BreakRoomPage />} />
+                  <Route path="/music" element={<MusicPage />} />
                   <Route path="/habits" element={<HabitsPage />} />
                   <Route path="/calendar" element={<CalendarPage />} />
                   <Route path="/focus" element={<FocusPage />} />
@@ -105,7 +121,6 @@ export function App() {
                   <Route path="/settings" element={<ProfileSettingsPage />} />
                 </Route>
 
-                {/* Fallback */}
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>
             </Suspense>

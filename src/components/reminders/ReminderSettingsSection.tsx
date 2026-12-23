@@ -39,7 +39,7 @@ export function ReminderSettingsSection() {
   const activeHabits = habits.filter((h) => !h.archived);
 
   const updateNotifications = (patch: Partial<typeof notifications>) => {
-    updateProfile({
+    void updateProfile({
       notifications: {
         ...notifications,
         ...patch,
@@ -64,8 +64,10 @@ export function ReminderSettingsSection() {
   const handleConnectWebPush = async () => {
     const res = await subscribeToWebPush();
     showToast({
-      title: res.ok ? 'Web Push enabled' : 'Phase 2 backend required',
-      description: res.message,
+      title: res.ok ? 'Push alerts active' : 'Background push awaits setup',
+      description: res.ok
+        ? res.message
+        : 'Open-app reminders are active now. Closed-app push delivery requires cloud notification keys.',
       variant: res.ok ? 'sage' : 'neutral',
     });
   };
@@ -75,13 +77,13 @@ export function ReminderSettingsSection() {
     if (!habit) return;
     const current = habit.reminder ?? {
       enabled: true,
-      time: '08:30',
+      time: habit.scheduledTime ?? '16:00',
       weekdays: habit.weekdays,
     };
     const nextDays = current.weekdays.includes(day)
       ? current.weekdays.filter((d) => d !== day)
       : [...current.weekdays, day];
-    updateHabitReminder(habitId, {
+    void updateHabitReminder(habitId, {
       ...current,
       weekdays: nextDays.length > 0 ? nextDays : [day],
     });
@@ -91,23 +93,23 @@ export function ReminderSettingsSection() {
     <Card padding="md" className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-warm)] pb-3.5">
         <div className="flex items-center gap-2.5">
-          <Bell className="h-4.5 w-4.5 text-[var(--ochre-deep)]" />
-          <h2 className="font-editorial text-xl font-semibold text-[var(--text-strong)]">
-            Reminders &amp; gentle alarms
+          <Bell className="h-4.5 w-4.5 text-[#FF686B]" />
+          <h2 className="font-editorial text-xl font-bold text-[var(--text-strong)]">
+            Companion reminders &amp; chimes
           </h2>
         </div>
-        <Button variant="secondary" size="sm" onClick={() => triggerSampleReminder()}>
-          Test reminder alert
+        <Button variant="coral" size="sm" onClick={() => triggerSampleReminder()}>
+          Preview reminder
         </Button>
       </div>
 
-      {/* Honest In-App vs Background Reminder Scope */}
-      <div className="flex items-start gap-2.5 rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-subtle)]/55 p-3.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-        <Info className="h-4 w-4 shrink-0 text-[var(--sage-deep)] mt-0.5" />
+      {/* Honest In-App vs Closed-App Scope */}
+      <div className="flex items-start gap-2.5 rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-subtle)]/60 p-3.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+        <Info className="h-4 w-4 shrink-0 text-[#762BEE] mt-0.5" />
         <span>
-          <strong>In-app reminders work while Bloom is open</strong> (including sounds and 5/10/15
-          minute snoozes). Browsers cannot guarantee reliable alarms when an app is completely closed
-          without a server-driven Web Push backend (prepared below for Phase 2).
+          {profile.companionName} nudges you with chimes, watch cues, and snoozes whenever Bloom
+          is open. Background alarms when the app is completely closed require native or cloud push
+          scheduling.
         </span>
       </div>
 
@@ -115,38 +117,38 @@ export function ReminderSettingsSection() {
       <div className="space-y-3">
         <label className="flex items-center justify-between gap-4 rounded-2xl border border-[var(--border-warm)] p-3.5 cursor-pointer">
           <div>
-            <p className="text-sm font-medium text-[var(--text-strong)]">
-              Enable in-app habit reminders
+            <p className="text-sm font-semibold text-[var(--text-strong)]">
+              Enable companion reminders
             </p>
             <p className="text-xs text-[var(--text-secondary)]">
-              Alerts fire at scheduled habit times while Bloom is open.
+              Show visual character reminders at scheduled times while open.
             </p>
           </div>
           <input
             type="checkbox"
             checked={notifications.remindersEnabled}
             onChange={(e) => updateNotifications({ remindersEnabled: e.target.checked })}
-            className="h-4.5 w-4.5 accent-[var(--sage-deep)] cursor-pointer"
+            className="h-4.5 w-4.5 accent-[#762BEE] cursor-pointer"
           />
         </label>
 
-        {/* Gentle vs Strict Mode */}
+        {/* Gentle vs Attentive Strict Mode */}
         <div className="space-y-2">
-          <span className="block text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]">
-            Reminder mode
+          <span className="block text-xs font-semibold tracking-wide text-[var(--text-secondary)]">
+            Reminder style
           </span>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             {(
               [
                 {
                   id: 'gentle',
-                  title: 'Gentle mode',
-                  desc: 'Calm corner banner with quick complete or snooze.',
+                  title: 'Gentle card',
+                  desc: 'Floats softly in the corner until dismissed or started.',
                 },
                 {
                   id: 'strict',
-                  title: 'Strict mode',
-                  desc: 'Focused modal dialog requiring action before closing.',
+                  title: 'Focused takeover',
+                  desc: 'Centers the companion reminder until you act on it.',
                 },
               ] as { id: ReminderMode; title: string; desc: string }[]
             ).map((opt) => (
@@ -158,11 +160,11 @@ export function ReminderSettingsSection() {
                 className={cn(
                   'rounded-2xl border p-3.5 text-left transition-colors cursor-pointer',
                   notifications.mode === opt.id
-                    ? 'border-[var(--sage-deep)] bg-[var(--sage-soft)]/70'
+                    ? 'border-[#762BEE] bg-[var(--violet-soft)]/70'
                     : 'border-[var(--border-warm)] bg-[var(--bg-card)] hover:bg-[var(--bg-subtle)]/40'
                 )}
               >
-                <p className="text-sm font-semibold text-[var(--text-strong)]">{opt.title}</p>
+                <p className="text-sm font-bold text-[var(--text-strong)]">{opt.title}</p>
                 <p className="mt-0.5 text-xs text-[var(--text-secondary)]">{opt.desc}</p>
               </button>
             ))}
@@ -172,8 +174,8 @@ export function ReminderSettingsSection() {
 
       {/* Alarm Sound Selection */}
       <div className="space-y-2">
-        <span className="block text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]">
-          In-app alarm sound
+        <span className="block text-xs font-semibold tracking-wide text-[var(--text-secondary)]">
+          Chime sound
         </span>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
           {ALARM_SOUND_OPTIONS.map((sound) => {
@@ -184,7 +186,7 @@ export function ReminderSettingsSection() {
                 className={cn(
                   'flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 transition-colors',
                   active
-                    ? 'border-[var(--sage-deep)] bg-[var(--sage-soft)]/60'
+                    ? 'border-[#762BEE] bg-[var(--violet-soft)]/60'
                     : 'border-[var(--border-warm)] bg-[var(--bg-card)]'
                 )}
               >
@@ -193,7 +195,7 @@ export function ReminderSettingsSection() {
                   onClick={() => updateNotifications({ sound: sound.id as AlarmSoundId })}
                   className="flex-1 text-left cursor-pointer min-w-0"
                 >
-                  <p className="text-xs sm:text-sm font-medium text-[var(--text-strong)]">
+                  <p className="text-xs sm:text-sm font-semibold text-[var(--text-strong)]">
                     {sound.label}
                   </p>
                   <p className="text-[11px] text-[var(--text-secondary)] truncate">
@@ -205,7 +207,7 @@ export function ReminderSettingsSection() {
                     type="button"
                     onClick={() => playAlarmSound(sound.id)}
                     aria-label={`Preview ${sound.label}`}
-                    className="rounded-xl p-1.5 text-[var(--sage-deep)] hover:bg-[var(--bg-subtle)] cursor-pointer"
+                    className="rounded-xl p-1.5 text-[#762BEE] hover:bg-[var(--bg-subtle)] cursor-pointer"
                   >
                     <Volume2 className="h-4 w-4" />
                   </button>
@@ -220,11 +222,11 @@ export function ReminderSettingsSection() {
       <div className="rounded-2xl border border-[var(--border-warm)] p-3.5 space-y-3">
         <label className="flex items-center justify-between gap-3 cursor-pointer">
           <div className="flex items-center gap-2">
-            <Moon className="h-4 w-4 text-[var(--lavender-deep)]" />
+            <Moon className="h-4 w-4 text-[#762BEE]" />
             <div>
-              <p className="text-sm font-medium text-[var(--text-strong)]">Quiet hours</p>
+              <p className="text-sm font-semibold text-[var(--text-strong)]">Quiet hours</p>
               <p className="text-xs text-[var(--text-secondary)]">
-                Silence chimes and popups during rest hours.
+                Silence chimes and popups while resting.
               </p>
             </div>
           </div>
@@ -236,7 +238,7 @@ export function ReminderSettingsSection() {
                 quietHours: { ...notifications.quietHours, enabled: e.target.checked },
               })
             }
-            className="h-4.5 w-4.5 accent-[var(--sage-deep)] cursor-pointer"
+            className="h-4.5 w-4.5 accent-[#762BEE] cursor-pointer"
           />
         </label>
 
@@ -272,21 +274,21 @@ export function ReminderSettingsSection() {
         )}
       </div>
 
-      {/* Individual Habit Reminders */}
+      {/* Individual Habit Schedules */}
       <div className="space-y-2.5">
-        <span className="block text-xs font-medium uppercase tracking-wider text-[var(--text-secondary)]">
+        <span className="block text-xs font-semibold tracking-wide text-[var(--text-secondary)]">
           Per-habit schedules
         </span>
         {activeHabits.length === 0 ? (
           <p className="text-xs text-[var(--text-muted)]">
-            Create habits to customize individual reminder schedules.
+            Add habits to configure custom check-in times.
           </p>
         ) : (
           <div className="space-y-2">
             {activeHabits.map((habit) => {
               const rem = habit.reminder ?? {
                 enabled: false,
-                time: '08:30',
+                time: habit.scheduledTime ?? '16:00',
                 weekdays: habit.weekdays,
               };
               return (
@@ -300,14 +302,14 @@ export function ReminderSettingsSection() {
                         type="checkbox"
                         checked={rem.enabled}
                         onChange={(e) =>
-                          updateHabitReminder(habit.id, {
+                          void updateHabitReminder(habit.id, {
                             ...rem,
                             enabled: e.target.checked,
                           })
                         }
-                        className="h-4 w-4 accent-[var(--sage-deep)] cursor-pointer"
+                        className="h-4 w-4 accent-[#762BEE] cursor-pointer"
                       />
-                      <span className="text-sm font-medium text-[var(--text-strong)] truncate">
+                      <span className="text-sm font-semibold text-[var(--text-strong)] truncate">
                         {habit.title}
                       </span>
                     </label>
@@ -318,7 +320,7 @@ export function ReminderSettingsSection() {
                         value={rem.time}
                         aria-label={`Reminder time for ${habit.title}`}
                         onChange={(e) =>
-                          updateHabitReminder(habit.id, {
+                          void updateHabitReminder(habit.id, {
                             ...rem,
                             time: e.target.value,
                           })
@@ -338,9 +340,9 @@ export function ReminderSettingsSection() {
                             type="button"
                             onClick={() => toggleHabitDay(habit.id, day.value)}
                             className={cn(
-                              'rounded-lg border px-2 py-0.5 text-[10px] font-medium cursor-pointer',
+                              'rounded-lg border px-2 py-0.5 text-[10px] font-semibold cursor-pointer',
                               active
-                                ? 'border-[var(--rose-deep)] bg-[var(--rose-soft)] text-[var(--rose-deep)]'
+                                ? 'border-[#FF686B] bg-[var(--coral-soft)] text-[var(--coral-deep)]'
                                 : 'border-[var(--border-warm)] text-[var(--text-muted)]'
                             )}
                           >
@@ -357,27 +359,36 @@ export function ReminderSettingsSection() {
         )}
       </div>
 
-      {/* Browser Permission & Web Push Preparation */}
+      {/* Notification Permission & Background Alerts */}
       <div className="rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-subtle)]/40 p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p className="text-xs font-semibold text-[var(--text-strong)]">
-              Browser notification permission:{' '}
-              <span className="uppercase">{permission}</span>
+            <p className="text-xs font-bold text-[var(--text-strong)]">
+              Browser alerts:{' '}
+              <span className="capitalize text-[#762BEE]">
+                {permission === 'granted'
+                  ? 'Allowed'
+                  : permission === 'denied'
+                    ? 'Blocked in browser'
+                    : permission === 'default'
+                      ? 'Not enabled yet'
+                      : 'Not supported'}
+              </span>
             </p>
             <p className="text-[11px] text-[var(--text-secondary)]">
-              Web Push API:{' '}
-              {pushReadiness?.supported ? 'Browser capable · Awaiting Phase 2 VAPID server' : 'Not supported in this browser'}
+              {pushReadiness?.supported
+                ? 'In-app reminders work whenever Bloom is open. Closed-app push notifications are not yet enabled.'
+                : 'Closed-app browser alerts are unavailable in this browser environment.'}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
             {permission !== 'granted' && permission !== 'unsupported' && (
               <Button variant="secondary" size="sm" onClick={handleRequestPermission}>
-                Allow notifications
+                Allow alerts
               </Button>
             )}
             <Button variant="ghost" size="sm" onClick={handleConnectWebPush}>
-              Web Push setup (Phase 2)
+              Check background alerts
             </Button>
           </div>
         </div>

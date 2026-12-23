@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { format } from 'date-fns';
 import { getSupabaseClient } from '../lib/supabase';
+import { evaluateAchievementProgress } from '../services/achievementsCatalog';
 import { createDemoSeedData } from '../services/demoSeed';
 import {
   archiveHabitEntity,
@@ -18,16 +19,42 @@ import {
   toggleCompletionRecord,
   updateHabitEntity,
 } from '../services/habitService';
-import { createOrUpdateJournalEntry, type JournalDraft } from '../services/journalService';
-import { isTimeInQuietHours, showBrowserNotification } from '../services/pushService';
 import {
+  awardXpRpc,
+  deleteAllJourneyAndRoomRows,
+  deleteGoalRow,
+  fetchJourneyAndRoomData,
+  insertGameScoreRow,
+  revokeXpRpc,
+  saveCompanionRoomVisualsRow,
+  syncCompanionUnlocksRpc,
+  toggleGoalMilestoneRow,
+  updateGoalProgressAndStatusRow,
+  upsertGoalWithMilestonesRow,
+  writeLocalExtensionCache,
+} from '../services/journeyRepository';
+import { createOrUpdateJournalEntry, type JournalDraft } from '../services/journalService';
+import {
+  applyXpLedgerEvent,
+  mapCategoryToSkillDomain,
+  recomputeXpTotalsFromLedger,
+  revokeXpLedgerEvent,
+} from '../services/progressionEngine';
+import { isTimeInQuietHours, showBrowserNotification } from '../services/pushService';
+import { createDefaultCompanionProgression } from '../services/roomCatalog';
+import {
+  clearLocalSecurityPreferences,
+  DEFAULT_SECURITY_PREFERENCES,
   hashPin,
+  loadLocalSecurityPreferences,
+  saveLocalSecurityPreferences,
   verifyLocalBiometricUnlock,
   verifyPin,
 } from '../services/securityService';
 import { playAlarmSound } from '../services/soundService';
 import {
   deleteAllUserWorkspaceRows,
+  deleteCalendarEventRow,
   deleteHabitRow,
   deleteJournalEntryRow,
   fetchWorkspaceData,
@@ -36,27 +63,55 @@ import {
   saveProfileAndPreferences,
   setHabitArchivedRow,
   SupabaseAuthExpiredError,
+  toggleCalendarEventRow,
   toggleHabitCompletionRow,
   updateHabitRow,
+  upsertCalendarEventRow,
   upsertHabitReminderRow,
   upsertJournalEntryRow,
 } from '../services/supabaseRepository';
+import {
+  loadLocalCustomWallpaper,
+  saveLocalCustomWallpaper,
+} from '../services/wallpaperCatalog';
+import {
+  findDuplicateActiveHabit,
+  normalizeHabitTitle,
+} from '../utils/scheduling';
 import { createEmptyUserProfile } from '../services/workspaceDefaults';
 import type {
   ActiveReminderAlert,
+  CalendarEvent,
+  CalendarEventDraft,
+  CompanionOutfitId,
+  CompanionProgression,
+  CompanionSettings,
+  CompanionState,
   FocusSessionRecord,
+  GameScoreRecord,
+  Goal,
+  GoalDraft,
+  GoalProgressLogEntry,
+  GoalStatus,
   Habit,
   HabitCompletion,
   HabitDraft,
   HabitReminder,
   JournalEntry,
   MoodType,
+  PlacedRoomItem,
   ProfileLoadStatus,
+  RoomLightingMode,
   SecurityPreferences,
+  SkillDomain,
   ThemeId,
   ToastMessage,
   UserProfile,
+  VirtualPetPreferences,
+  WallpaperPreferences,
   Weekday,
+  XpEvent,
+  XpSourceType,
 } from '../types';
 import { getTodayKey, isHabitScheduledOnDate } from '../utils/date';
 import { useAuth } from './AuthContext';
@@ -69,7 +124,16 @@ interface OnboardingCompletionPayload {
   includeSampleHistory: boolean;
 }
 
-type CompanionBurst = 'waving' | 'happy-jump' | 'playful' | null;
+export interface ActiveBreakState {
+  active: boolean;
+  endAtMs: number;
+  totalMs: number;
+  phase: 'short-break' | 'long-break';
+  habitId?: string;
+  taskTitle?: string;
+}
+
+type CompanionBurst = 'waving' | 'happy-jump' | 'playful' | 'celebrating' | null;
 
 interface AppContextValue {
   profile: UserProfile;
@@ -77,6 +141,12 @@ interface AppContextValue {
   completions: HabitCompletion[];
   journalEntries: JournalEntry[];
   focusSessions: FocusSessionRecord[];
+  calendarEvents: CalendarEvent[];
+  goals: Goal[];
+  xpEvents: XpEvent[];
+  companionProgression: CompanionProgression;
+  gameScores: GameScoreRecord[];
+  activeBreak: ActiveBreakState | null;
   profileStatus: ProfileLoadStatus;
   loadedUserId: string | null;
   isWorkspaceLoading: boolean;
@@ -87,7 +157,9 @@ interface AppContextValue {
   setSidebarCollapsed: (collapsed: boolean) => void;
   showToast: (toast: Omit<ToastMessage, 'id'>) => void;
   dismissToast: (id: string) => void;
-  updateProfile: (patch: Partial<UserProfile>) => void;
+  updateProfile: (patch: Partial<UserProfile>) => Promise<void>;
+  updateWallpaper: (nextWallpaper: WallpaperPreferences) => Promise<void>;
+  updateCompanionSettings: (patch: Partial<CompanionSettings>) => Promise<void>;
   setTheme: (theme: ThemeId) => void;
   completeOnboarding: (payload: OnboardingCompletionPayload) => Promise<void>;
   createHabit: (draft: HabitDraft) => Promise<Habit>;
@@ -101,12 +173,37 @@ interface AppContextValue {
   saveJournalEntry: (draft: JournalDraft, editingId?: string) => Promise<JournalEntry | null>;
   deleteJournalEntry: (id: string) => Promise<void>;
   recordFocusSession: (session: Omit<FocusSessionRecord, 'id'>) => Promise<void>;
+  createCalendarEvent: (draft: CalendarEventDraft) => Promise<CalendarEvent | null>;
+  editCalendarEvent: (id: string, draft: CalendarEventDraft) => Promise<void>;
+  toggleCalendarEvent: (id: string) => Promise<void>;
+  deleteCalendarEvent: (id: string) => Promise<void>;
+  createGoal: (draft: GoalDraft) => Promise<Goal | null>;
+  editGoal: (id: string, draft: GoalDraft) => Promise<void>;
+  logGoalProgress: (id: string, delta: number, note?: string) => Promise<void>;
+  setGoalStatus: (id: string, status: GoalStatus) => Promise<void>;
+  toggleGoalMilestone: (goalId: string, milestoneId: string) => Promise<void>;
+  deleteGoal: (id: string) => Promise<void>;
+  saveRoomLayout: (layout: PlacedRoomItem[]) => Promise<void>;
+  setRoomLighting: (lighting: RoomLightingMode) => Promise<void>;
+  setCompanionOutfit: (outfitId: CompanionOutfitId) => Promise<void>;
+  setCompanionActivity: (activity: CompanionState) => Promise<void>;
+  updateVirtualPet: (patch: Partial<VirtualPetPreferences>) => Promise<void>;
+  recordBreakGameScore: (score: Omit<GameScoreRecord, 'id'>) => Promise<void>;
+  startPomodoroBreak: (
+    minutes: number,
+    phase: 'short-break' | 'long-break',
+    habitId?: string,
+    taskTitle?: string
+  ) => void;
+  extendPomodoroBreak: (extraMinutes: number) => void;
+  clearPomodoroBreak: () => void;
   resetDemoWorkspace: () => void;
-  clearWorkspaceToEmpty: () => Promise<void>;
+  clearWorkspaceToEmpty: () => Promise<boolean>;
   companionBurst: CompanionBurst;
   triggerCompanionBurst: (kind: Exclude<CompanionBurst, null>) => void;
   activeReminderAlert: ActiveReminderAlert | null;
   snoozeActiveAlert: (minutes: 5 | 10 | 15) => void;
+  rescheduleActiveAlert: (newTimeHHmm: string) => Promise<void>;
   dismissActiveAlert: () => void;
   completeFromReminder: () => void;
   triggerSampleReminder: (habitId?: string) => void;
@@ -130,18 +227,12 @@ interface AppContextValue {
 const AppContext = createContext<AppContextValue | null>(null);
 
 const THEME_META_COLORS: Record<ThemeId, string> = {
-  linen: '#F8F5EF',
-  sage: '#F3F6F1',
-  rose: '#F9F3F0',
-};
-
-const INITIAL_SECURITY: SecurityPreferences = {
-  appPinHash: null,
-  journalPinHash: null,
-  autoLockMinutes: 5,
-  lockOnBackground: true,
-  biometricEnabled: false,
-  biometricCredentialId: null,
+  violet: '#762BEE',
+  indigo: '#6924DB',
+  sunset: '#FF686B',
+  linen: '#762BEE',
+  sage: '#6924DB',
+  rose: '#FF686B',
 };
 
 export function AppProvider({ children }: { children: ReactNode }) {
@@ -151,12 +242,48 @@ export function AppProvider({ children }: { children: ReactNode }) {
     supabaseConfigured ? null : createDemoSeedData()
   );
 
-  const [profile, setProfile] = useState<UserProfile>(() =>
-    initialSeed ? initialSeed.profile : createEmptyUserProfile()
-  );
+  const securityScopeKey = useMemo(() => {
+    if (supabaseConfigured && user?.id) return user.id;
+    return 'demo-local';
+  }, [supabaseConfigured, user?.id]);
+
+  const initialSecurityState = useMemo(() => {
+    if (supabaseConfigured) return { ...DEFAULT_SECURITY_PREFERENCES };
+    return loadLocalSecurityPreferences('demo-local');
+  }, [supabaseConfigured]);
+
+  const [profile, setProfile] = useState<UserProfile>(() => {
+    const base = initialSeed ? initialSeed.profile : createEmptyUserProfile();
+    if (!supabaseConfigured) {
+      const localCustom = loadLocalCustomWallpaper('demo-local');
+      if (localCustom.url) {
+        return {
+          ...base,
+          wallpaper: {
+            ...base.wallpaper,
+            customWallpaperUrl: localCustom.url,
+            customWallpaperName: localCustom.name,
+          },
+        };
+      }
+    }
+    return base;
+  });
+
+  const profileRef = useRef<UserProfile>(profile);
+  useEffect(() => {
+    profileRef.current = profile;
+  }, [profile]);
+
   const [habits, setHabits] = useState<Habit[]>(() =>
     initialSeed ? initialSeed.habits : []
   );
+  const habitsRef = useRef<Habit[]>(habits);
+  useEffect(() => {
+    habitsRef.current = habits;
+  }, [habits]);
+  const onboardingInFlightRef = useRef<boolean>(false);
+  const creatingHabitKeysRef = useRef<Set<string>>(new Set());
   const [completions, setCompletions] = useState<HabitCompletion[]>(() =>
     initialSeed ? initialSeed.completions : []
   );
@@ -164,12 +291,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
     initialSeed ? initialSeed.journalEntries : []
   );
   const [focusSessions, setFocusSessions] = useState<FocusSessionRecord[]>([]);
+  const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>(() =>
+    initialSeed ? initialSeed.calendarEvents : []
+  );
+  const [goals, setGoals] = useState<Goal[]>(() =>
+    initialSeed ? initialSeed.goals : []
+  );
+  const [xpEvents, setXpEvents] = useState<XpEvent[]>(() =>
+    initialSeed ? initialSeed.xpEvents : []
+  );
+  const [companionProgression, setCompanionProgression] = useState<CompanionProgression>(() =>
+    initialSeed ? initialSeed.companionProgression : createDefaultCompanionProgression()
+  );
+  const [gameScores, setGameScores] = useState<GameScoreRecord[]>(() =>
+    initialSeed ? initialSeed.gameScores : []
+  );
+  const [activeBreak, setActiveBreak] = useState<ActiveBreakState | null>(null);
+
   const [profileStatus, setProfileStatus] = useState<ProfileLoadStatus>(() =>
     supabaseConfigured ? 'loading' : 'ready'
   );
   const [loadedUserId, setLoadedUserId] = useState<string | null>(null);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState<number>(0);
+  const extensionTablesAvailableRef = useRef<boolean>(false);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
@@ -184,13 +329,28 @@ export function AppProvider({ children }: { children: ReactNode }) {
     Array<{ habitId: string; habitTitle: string; scheduledTime: string; wakeAt: number }>
   >([]);
 
-  const [security, setSecurity] = useState<SecurityPreferences>(INITIAL_SECURITY);
-  const [isAppLocked, setIsAppLocked] = useState<boolean>(false);
-  const [isJournalUnlocked, setIsJournalUnlocked] = useState<boolean>(true);
+  const [security, setSecurity] = useState<SecurityPreferences>(initialSecurityState);
+  const [isAppLocked, setIsAppLocked] = useState<boolean>(() =>
+    Boolean(initialSecurityState.appPinHash)
+  );
+  const [isJournalUnlocked, setIsJournalUnlocked] = useState<boolean>(
+    () => !Boolean(initialSecurityState.journalPinHash)
+  );
   const lastActivityRef = useRef<number>(Date.now());
   const wasHiddenRef = useRef<boolean>(false);
   const activeUserIdRef = useRef<string | null>(null);
   const lastFetchedKeyRef = useRef<string | null>(null);
+
+  const updateAndPersistSecurity = useCallback(
+    (updater: (prev: SecurityPreferences) => SecurityPreferences) => {
+      setSecurity((prev) => {
+        const next = updater(prev);
+        saveLocalSecurityPreferences(securityScopeKey, next);
+        return next;
+      });
+    },
+    [securityScopeKey]
+  );
 
   const retryWorkspaceLoad = useCallback(() => {
     lastFetchedKeyRef.current = null;
@@ -212,13 +372,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const clearInMemoryUserWorkspace = useCallback(() => {
-    setProfile(createEmptyUserProfile());
+    const empty = createEmptyUserProfile();
+    profileRef.current = empty;
+    setProfile(empty);
     setHabits([]);
     setCompletions([]);
     setJournalEntries([]);
     setFocusSessions([]);
+    setCalendarEvents([]);
+    setGoals([]);
+    setXpEvents([]);
+    setCompanionProgression(createDefaultCompanionProgression());
+    setGameScores([]);
+    setActiveBreak(null);
     setActiveReminderAlert(null);
-    setSecurity(INITIAL_SECURITY);
+    setSecurity({ ...DEFAULT_SECURITY_PREFERENCES });
     setIsAppLocked(false);
     setIsJournalUnlocked(true);
     firedMinuteKeysRef.current.clear();
@@ -239,7 +407,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       const message = err instanceof Error ? err.message : fallbackMessage;
       showToast({
-        title: 'Sync error',
+        title: 'Sync issue',
         description: message,
         variant: 'rose',
       });
@@ -247,7 +415,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [clearInMemoryUserWorkspace, exitSession, showToast]
   );
 
-  // Hydrate user data from Supabase & enforce strict isolation on logout / account switch
   const currentUserId = user?.id ?? null;
 
   useEffect(() => {
@@ -256,7 +423,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return;
     }
 
-    // Do not conclude unauthenticated or empty profile until initial session restoration settles
     if (authLoading || authStatus === 'loading') {
       setProfileStatus('loading');
       return;
@@ -279,7 +445,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
 
     if (activeUserIdRef.current !== currentUserId) {
-      // Clear previous user's cached state synchronously before loading next user
       setLoadedUserId(null);
       clearInMemoryUserWorkspace();
     }
@@ -290,14 +455,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setProfileStatus('loading');
     setWorkspaceError(null);
 
-    void fetchWorkspaceData(client, user)
-      .then((data) => {
+    void Promise.all([
+      fetchWorkspaceData(client, user),
+      fetchJourneyAndRoomData(client, currentUserId),
+    ])
+      .then(([data, extData]) => {
         if (!active || activeUserIdRef.current !== currentUserId) return;
-        setProfile(data.profile);
+
+        const localCustom = loadLocalCustomWallpaper(currentUserId);
+        const hydratedProfile: UserProfile = localCustom.url
+          ? {
+              ...data.profile,
+              wallpaper: {
+                ...data.profile.wallpaper,
+                customWallpaperUrl: localCustom.url,
+                customWallpaperName:
+                  localCustom.name ?? data.profile.wallpaper.customWallpaperName,
+              },
+            }
+          : data.profile;
+
+        const storedSecurity = loadLocalSecurityPreferences(currentUserId);
+        extensionTablesAvailableRef.current = extData.tablesAvailable;
+
+        profileRef.current = hydratedProfile;
+        setProfile(hydratedProfile);
         setHabits(data.habits);
         setCompletions(data.completions);
         setJournalEntries(data.journalEntries);
         setFocusSessions(data.focusSessions);
+        setCalendarEvents(data.calendarEvents);
+        setGoals(extData.goals);
+        setXpEvents(extData.xpEvents);
+        setCompanionProgression(extData.companionProgression);
+        setGameScores(extData.gameScores);
+        setSecurity(storedSecurity);
+        setIsAppLocked(Boolean(storedSecurity.appPinHash));
+        setIsJournalUnlocked(!Boolean(storedSecurity.journalPinHash));
         setLoadedUserId(currentUserId);
         setProfileStatus('ready');
       })
@@ -331,6 +525,91 @@ export function AppProvider({ children }: { children: ReactNode }) {
     exitSession,
   ]);
 
+  // Persist local extension fallback cache cleanly when authenticated without extended SQL tables
+  useEffect(() => {
+    if (!supabaseConfigured || !currentUserId || profileStatus !== 'ready') return;
+    if (!extensionTablesAvailableRef.current) {
+      writeLocalExtensionCache(currentUserId, {
+        goals,
+        xpEvents,
+        companionProgression,
+        gameScores,
+      });
+    }
+  }, [
+    supabaseConfigured,
+    currentUserId,
+    profileStatus,
+    goals,
+    xpEvents,
+    companionProgression,
+    gameScores,
+  ]);
+
+  // Re-evaluate achievement unlocks cleanly whenever real activity counts or level changes
+  useEffect(() => {
+    if (profileStatus !== 'ready') return;
+    const result = evaluateAchievementProgress(
+      { habits, completions, focusSessions, journalEntries, goals },
+      companionProgression.level,
+      companionProgression.unlockedAchievementKeys,
+      companionProgression.unlockedItemIds
+    );
+
+    const sameKeys =
+      result.nextUnlockedKeys.length ===
+        companionProgression.unlockedAchievementKeys.length &&
+      result.nextUnlockedKeys.every((k) =>
+        companionProgression.unlockedAchievementKeys.includes(k)
+      );
+    const sameItems =
+      result.nextUnlockedItems.length ===
+        companionProgression.unlockedItemIds.length &&
+      result.nextUnlockedItems.every((id) =>
+        companionProgression.unlockedItemIds.includes(id)
+      );
+
+    if (sameKeys && sameItems) return;
+
+    setCompanionProgression((prev) => ({
+      ...prev,
+      unlockedAchievementKeys: result.nextUnlockedKeys,
+      unlockedItemIds: result.nextUnlockedItems,
+    }));
+
+    if (result.newlyUnlockedTitles.length > 0) {
+      showToast({
+        title: 'Room reward unlocked!',
+        description: result.newlyUnlockedTitles[0],
+        variant: 'sage',
+      });
+    }
+
+    const client = getSupabaseClient();
+    if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
+      void syncCompanionUnlocksRpc(
+        client,
+        result.nextUnlockedItems,
+        result.nextUnlockedKeys,
+        companionProgression.skillXp
+      );
+    }
+  }, [
+    profileStatus,
+    habits,
+    completions,
+    focusSessions,
+    journalEntries,
+    goals,
+    companionProgression.level,
+    companionProgression.unlockedAchievementKeys,
+    companionProgression.unlockedItemIds,
+    companionProgression.skillXp,
+    supabaseConfigured,
+    user,
+    showToast,
+  ]);
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setCompanionBurst((prev) => (prev === 'waving' ? null : prev));
@@ -345,20 +624,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setCompanionBurst(kind);
     burstTimerRef.current = window.setTimeout(() => {
       setCompanionBurst(null);
-    }, kind === 'happy-jump' ? 1800 : 2200);
+    }, kind === 'happy-jump' || kind === 'celebrating' ? 2000 : 2300);
   }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', profile.theme);
     document.documentElement.setAttribute('data-dark', String(profile.darkMode));
+    document.documentElement.setAttribute(
+      'data-low-power',
+      String(Boolean(profile.wallpaper.lowPowerMode))
+    );
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
       metaTheme.setAttribute(
         'content',
-        profile.darkMode ? '#221D1A' : THEME_META_COLORS[profile.theme]
+        profile.darkMode ? '#160D30' : THEME_META_COLORS[profile.theme] ?? '#762BEE'
       );
     }
-  }, [profile.theme, profile.darkMode]);
+  }, [profile.theme, profile.darkMode, profile.wallpaper.lowPowerMode]);
 
   useEffect(() => {
     const touchActivity = () => {
@@ -368,25 +651,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
     window.addEventListener('keydown', touchActivity, { passive: true });
 
     const intervalId = window.setInterval(() => {
-      if (!security.appPinHash || security.autoLockMinutes === 0 || isAppLocked) return;
+      const hasAnyLock = Boolean(security.appPinHash || security.journalPinHash);
+      if (!hasAnyLock || security.autoLockMinutes === 0) return;
       const idleMs = Date.now() - lastActivityRef.current;
       if (idleMs >= security.autoLockMinutes * 60_000) {
-        setIsAppLocked(true);
-        if (security.journalPinHash) setIsJournalUnlocked(false);
+        if (security.appPinHash && !isAppLocked) setIsAppLocked(true);
+        if (security.journalPinHash && isJournalUnlocked) setIsJournalUnlocked(false);
       }
     }, 5000);
 
     const handleVisibility = () => {
-      if (document.visibilityState === 'hidden') {
+      const hidden = document.visibilityState === 'hidden';
+      document.documentElement.setAttribute('data-tab-hidden', String(hidden));
+
+      if (hidden) {
         wasHiddenRef.current = true;
-      } else if (
-        document.visibilityState === 'visible' &&
-        wasHiddenRef.current &&
-        security.appPinHash &&
-        security.lockOnBackground
-      ) {
+      } else if (wasHiddenRef.current && security.lockOnBackground) {
         wasHiddenRef.current = false;
-        setIsAppLocked(true);
+        if (security.appPinHash) setIsAppLocked(true);
         if (security.journalPinHash) setIsJournalUnlocked(false);
       }
     };
@@ -404,6 +686,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     security.autoLockMinutes,
     security.lockOnBackground,
     isAppLocked,
+    isJournalUnlocked,
   ]);
 
   useEffect(() => {
@@ -458,25 +741,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
       for (const habit of habits) {
         if (habit.archived || !habit.reminder?.enabled) continue;
         if (!isHabitScheduledOnDate(habit, todayKey)) continue;
-        const reminderDays =
-          habit.reminder.weekdays.length > 0 ? habit.reminder.weekdays : habit.weekdays;
-        if (!reminderDays.includes(weekday)) continue;
+        if (!habit.reminder.weekdays.includes(weekday)) continue;
         if (habit.reminder.time !== currentHHmm) continue;
-
-        const dedupeKey = `${habit.id}::${todayKey}::${currentHHmm}`;
-        if (firedMinuteKeysRef.current.has(dedupeKey)) continue;
 
         const alreadyDone = completions.some(
           (c) => c.habitId === habit.id && c.date === todayKey
         );
         if (alreadyDone) continue;
 
-        firedMinuteKeysRef.current.add(dedupeKey);
+        const key = `${habit.id}-${todayKey}-${currentHHmm}`;
+        if (firedMinuteKeysRef.current.has(key)) continue;
+
+        firedMinuteKeysRef.current.add(key);
         playAlarmSound(profile.notifications.sound);
-        showBrowserNotification(
-          `${profile.companionName} gentle reminder`,
-          `Time for "${habit.title}" (${habit.reminder.time})`
-        );
+        showBrowserNotification(`${profile.companionName} reminder`, habit.title);
         setActiveReminderAlert({
           id: `rem-${habit.id}-${Date.now()}`,
           habitId: habit.id,
@@ -484,6 +762,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           scheduledTime: habit.reminder.time,
           mode: profile.notifications.mode,
           firedAt: Date.now(),
+          category: habit.category,
         });
         break;
       }
@@ -493,114 +772,272 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(interval);
   }, [habits, completions, profile.notifications, profile.companionName, isAppLocked]);
 
-  const updateProfile = useCallback(
-    (patch: Partial<UserProfile>) => {
-      let nextProfileSnapshot: UserProfile | null = null;
-      setProfile((prev) => {
-        nextProfileSnapshot = { ...prev, ...patch };
-        return nextProfileSnapshot;
+  // Idempotent XP Award & Undo Revoke Helpers
+  const applyLocalAndServerXp = useCallback(
+    async (sourceType: XpSourceType, sourceKey: string, skillDomain: SkillDomain) => {
+      let didAward = false;
+      let delta = 0;
+
+      setXpEvents((prev) => {
+        const res = applyXpLedgerEvent(prev, sourceType, sourceKey, skillDomain);
+        didAward = res.awardedNow;
+        delta = res.xpDelta;
+        if (res.awardedNow) {
+          const totals = recomputeXpTotalsFromLedger(res.nextEvents);
+          setCompanionProgression((cp) => ({
+            ...cp,
+            totalXp: totals.totalXp,
+            level: totals.level,
+            skillXp: totals.skillXp,
+          }));
+        }
+        return res.nextEvents;
       });
 
       const client = getSupabaseClient();
-      if (supabaseConfigured && client && user && nextProfileSnapshot) {
-        void saveProfileAndPreferences(client, user.id, nextProfileSnapshot).catch((err) => {
+      if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
+        const rpcRes = await awardXpRpc(client, sourceType, sourceKey, skillDomain);
+        if (rpcRes) {
+          setCompanionProgression((cp) => ({
+            ...cp,
+            totalXp: rpcRes.totalXp,
+            level: rpcRes.level,
+          }));
+        }
+      }
+
+      if (didAward && delta > 0) {
+        triggerCompanionBurst('celebrating');
+      }
+    },
+    [supabaseConfigured, user, triggerCompanionBurst]
+  );
+
+  const revokeLocalAndServerXp = useCallback(
+    async (sourceType: XpSourceType, sourceKey: string) => {
+      setXpEvents((prev) => {
+        const res = revokeXpLedgerEvent(prev, sourceType, sourceKey);
+        if (res.revokedNow) {
+          const totals = recomputeXpTotalsFromLedger(res.nextEvents);
+          setCompanionProgression((cp) => ({
+            ...cp,
+            totalXp: totals.totalXp,
+            level: totals.level,
+            skillXp: totals.skillXp,
+          }));
+        }
+        return res.nextEvents;
+      });
+
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
+        const rpcRes = await revokeXpRpc(client, sourceType, sourceKey);
+        if (rpcRes) {
+          setCompanionProgression((cp) => ({
+            ...cp,
+            totalXp: rpcRes.totalXp,
+            level: rpcRes.level,
+          }));
+        }
+      }
+    },
+    [supabaseConfigured, user]
+  );
+
+  const updateProfile = useCallback(
+    async (patch: Partial<UserProfile>) => {
+      const prev = profileRef.current;
+      const next: UserProfile = { ...prev, ...patch };
+      profileRef.current = next;
+      setProfile(next);
+
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user) {
+        try {
+          await saveProfileAndPreferences(client, user.id, next);
+        } catch (err) {
+          profileRef.current = prev;
+          setProfile(prev);
           handleSupabaseFailure(err, 'Could not save preferences.');
-        });
+        }
       }
     },
     [supabaseConfigured, user, handleSupabaseFailure]
   );
 
+  const updateWallpaper = useCallback(
+    async (nextWallpaper: WallpaperPreferences) => {
+      const scope = supabaseConfigured && user?.id ? user.id : 'demo-local';
+      saveLocalCustomWallpaper(
+        scope,
+        nextWallpaper.customWallpaperName,
+        nextWallpaper.customWallpaperUrl
+      );
+      await updateProfile({ wallpaper: nextWallpaper });
+    },
+    [supabaseConfigured, user?.id, updateProfile]
+  );
+
+  const updateCompanionSettings = useCallback(
+    async (patch: Partial<CompanionSettings>) => {
+      await updateProfile({
+        companion: {
+          ...profileRef.current.companion,
+          ...patch,
+        },
+      });
+    },
+    [updateProfile]
+  );
+
   const setTheme = useCallback(
     (theme: ThemeId) => {
-      updateProfile({ theme });
+      void updateProfile({ theme });
     },
     [updateProfile]
   );
 
   const completeOnboarding = useCallback(
     async (payload: OnboardingCompletionPayload) => {
-      const client = getSupabaseClient();
+      if (onboardingInFlightRef.current) return;
+      onboardingInFlightRef.current = true;
 
-      if (supabaseConfigured && client && user) {
-        const nextProfile: UserProfile = {
-          ...profile,
-          preferredName: payload.preferredName.trim() || 'Friend',
-          personalGoals: payload.personalGoals,
-          focusCategories: payload.focusCategories,
-          onboardingCompleted: true,
-        };
-        await saveProfileAndPreferences(client, user.id, nextProfile);
+      try {
+        const client = getSupabaseClient();
+        const existingTitles = new Set(
+          habitsRef.current
+            .filter((h) => !h.archived)
+            .map((h) => normalizeHabitTitle(h.title))
+        );
+        const batchSeen = new Set<string>();
+        const draftsToCreate = payload.initialHabits.filter((draft) => {
+          const normalized = normalizeHabitTitle(draft.title);
+          if (!normalized || existingTitles.has(normalized) || batchSeen.has(normalized)) {
+            return false;
+          }
+          batchSeen.add(normalized);
+          return true;
+        });
 
-        const created: Habit[] = [];
-        for (const draft of payload.initialHabits) {
-          const inserted = await insertHabitRow(client, user.id, draft);
-          created.push(inserted);
+        if (supabaseConfigured && client && user) {
+          const nextProfile: UserProfile = {
+            ...profileRef.current,
+            preferredName: payload.preferredName.trim() || 'Friend',
+            personalGoals: payload.personalGoals,
+            focusCategories: payload.focusCategories,
+            onboardingCompleted: true,
+          };
+          await saveProfileAndPreferences(client, user.id, nextProfile);
+
+          const created: Habit[] = [];
+          for (const draft of draftsToCreate) {
+            const inserted = await insertHabitRow(client, user.id, draft);
+            created.push(inserted);
+          }
+
+          profileRef.current = nextProfile;
+          setProfile(nextProfile);
+          setHabits((prev) => {
+            const merged = [...created, ...prev];
+            const byId = new Map<string, Habit>();
+            for (const h of merged) byId.set(h.id, h);
+            return Array.from(byId.values());
+          });
+          setLoadedUserId(user.id);
+          setProfileStatus('ready');
+          return;
         }
 
-        setProfile(nextProfile);
-        setHabits((prev) => [...created, ...prev]);
-        setLoadedUserId(user.id);
-        setProfileStatus('ready');
-        return;
+        const freshSeed = createDemoSeedData();
+        const createdHabits = draftsToCreate.map((draft) => createHabitEntity(draft));
+
+        if (payload.includeSampleHistory) {
+          setHabits([...createdHabits, ...freshSeed.habits]);
+          setCompletions(freshSeed.completions);
+          setJournalEntries(freshSeed.journalEntries);
+          setCalendarEvents(freshSeed.calendarEvents);
+          setGoals(freshSeed.goals);
+          setXpEvents(freshSeed.xpEvents);
+          setCompanionProgression(freshSeed.companionProgression);
+        } else {
+          setHabits(createdHabits);
+          setCompletions([]);
+          setJournalEntries([]);
+          setCalendarEvents([]);
+          setGoals([]);
+          setXpEvents([]);
+          setCompanionProgression(createDefaultCompanionProgression());
+        }
+
+        const nextDemoProfile: UserProfile = {
+          ...profileRef.current,
+          preferredName: payload.preferredName.trim() || 'Friend',
+          personalGoals:
+            payload.personalGoals.length > 0
+              ? payload.personalGoals
+              : profileRef.current.personalGoals,
+          focusCategories:
+            payload.focusCategories.length > 0
+              ? payload.focusCategories
+              : profileRef.current.focusCategories,
+          onboardingCompleted: true,
+        };
+        profileRef.current = nextDemoProfile;
+        setProfile(nextDemoProfile);
+      } finally {
+        onboardingInFlightRef.current = false;
       }
-
-      // Demo Mode path (only when Supabase is not configured)
-      const freshSeed = createDemoSeedData();
-      const createdHabits = payload.initialHabits.map((draft) => createHabitEntity(draft));
-
-      if (payload.includeSampleHistory) {
-        setHabits([...createdHabits, ...freshSeed.habits]);
-        setCompletions(freshSeed.completions);
-        setJournalEntries(freshSeed.journalEntries);
-      } else {
-        setHabits(createdHabits);
-        setCompletions([]);
-        setJournalEntries([]);
-      }
-
-      setProfile((prev) => ({
-        ...prev,
-        preferredName: payload.preferredName.trim() || 'Friend',
-        personalGoals:
-          payload.personalGoals.length > 0 ? payload.personalGoals : prev.personalGoals,
-        focusCategories:
-          payload.focusCategories.length > 0
-            ? payload.focusCategories
-            : prev.focusCategories,
-        onboardingCompleted: true,
-      }));
     },
-    [supabaseConfigured, user, profile]
+    [supabaseConfigured, user]
   );
 
   const createHabit = useCallback(
     async (draft: HabitDraft): Promise<Habit> => {
-      const client = getSupabaseClient();
-      if (supabaseConfigured && client && user) {
-        try {
-          const saved = await insertHabitRow(client, user.id, draft);
-          setHabits((prev) => [saved, ...prev]);
-          showToast({
-            title: 'Habit planted',
-            description: `"${saved.title}" saved to your account.`,
-            variant: 'sage',
-          });
-          return saved;
-        } catch (err) {
-          handleSupabaseFailure(err, 'Could not create habit.');
-          throw err;
-        }
+      const normalizedKey = normalizeHabitTitle(draft.title);
+      const duplicate = findDuplicateActiveHabit(habitsRef.current, draft.title);
+      if (duplicate) {
+        showToast({
+          title: 'Habit already exists',
+          description: `"${duplicate.title}" is already in your active habits.`,
+          variant: 'neutral',
+        });
+        return duplicate;
       }
 
-      const next = createHabitEntity(draft);
-      setHabits((prev) => [next, ...prev]);
-      showToast({
-        title: 'Habit planted',
-        description: `"${next.title}" added to your planner.`,
-        variant: 'sage',
-      });
-      return next;
+      if (normalizedKey && creatingHabitKeysRef.current.has(normalizedKey)) {
+        throw new Error('This habit is already being saved.');
+      }
+
+      if (normalizedKey) creatingHabitKeysRef.current.add(normalizedKey);
+      const client = getSupabaseClient();
+      try {
+        if (supabaseConfigured && client && user) {
+          try {
+            const saved = await insertHabitRow(client, user.id, draft);
+            setHabits((prev) => (prev.some((h) => h.id === saved.id) ? prev : [saved, ...prev]));
+            showToast({
+              title: 'Habit added',
+              description: `"${saved.title}" saved.`,
+              variant: 'sage',
+            });
+            return saved;
+          } catch (err) {
+            handleSupabaseFailure(err, 'Could not create habit.');
+            throw err;
+          }
+        }
+
+        const next = createHabitEntity(draft);
+        setHabits((prev) => (prev.some((h) => h.id === next.id) ? prev : [next, ...prev]));
+        showToast({
+          title: 'Habit added',
+          description: `"${next.title}" added to today's list.`,
+          variant: 'sage',
+        });
+        return next;
+      } finally {
+        if (normalizedKey) creatingHabitKeysRef.current.delete(normalizedKey);
+      }
     },
     [supabaseConfigured, user, showToast, handleSupabaseFailure]
   );
@@ -614,7 +1051,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           setHabits((prev) => prev.map((h) => (h.id === id ? updated : h)));
           showToast({
             title: 'Habit updated',
-            description: `Saved changes to "${updated.title}".`,
+            description: `Saved "${updated.title}".`,
             variant: 'sage',
           });
         } catch (err) {
@@ -628,7 +1065,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       );
       showToast({
         title: 'Habit updated',
-        description: `Saved changes to "${draft.title.trim()}".`,
+        description: `Saved "${draft.title.trim()}".`,
         variant: 'sage',
       });
     },
@@ -637,106 +1074,130 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const updateHabitReminder = useCallback(
     async (id: string, reminder: HabitReminder | undefined) => {
-      const prevHabits = habits;
-      setHabits((prev) => prev.map((h) => (h.id === id ? { ...h, reminder } : h)));
+      let rollbackHabit: Habit | undefined;
+      setHabits((prev) => {
+        rollbackHabit = prev.find((h) => h.id === id);
+        return prev.map((h) => (h.id === id ? { ...h, reminder } : h));
+      });
 
       const client = getSupabaseClient();
       if (supabaseConfigured && client && user) {
         try {
           await upsertHabitReminderRow(client, user.id, id, reminder);
         } catch (err) {
-          setHabits(prevHabits);
+          if (rollbackHabit) {
+            const restored = rollbackHabit;
+            setHabits((prev) => prev.map((h) => (h.id === id ? restored : h)));
+          }
           handleSupabaseFailure(err, 'Could not update reminder.');
         }
       }
     },
-    [habits, supabaseConfigured, user, handleSupabaseFailure]
+    [supabaseConfigured, user, handleSupabaseFailure]
   );
 
   const deleteHabit = useCallback(
     async (id: string) => {
-      const target = habits.find((h) => h.id === id);
-      const prevHabits = habits;
-      const prevCompletions = completions;
+      let deletedHabit: Habit | undefined;
+      let removedCompletions: HabitCompletion[] = [];
 
-      setHabits((prev) => prev.filter((h) => h.id !== id));
-      setCompletions((prev) => prev.filter((c) => c.habitId !== id));
+      setHabits((prev) => {
+        deletedHabit = prev.find((h) => h.id === id);
+        return prev.filter((h) => h.id !== id);
+      });
+      setCompletions((prev) => {
+        removedCompletions = prev.filter((c) => c.habitId === id);
+        return prev.filter((c) => c.habitId !== id);
+      });
 
       const client = getSupabaseClient();
       if (supabaseConfigured && client && user) {
         try {
           await deleteHabitRow(client, user.id, id);
         } catch (err) {
-          setHabits(prevHabits);
-          setCompletions(prevCompletions);
+          if (deletedHabit) {
+            const restoreHabitItem = deletedHabit;
+            setHabits((prev) => [restoreHabitItem, ...prev]);
+          }
+          if (removedCompletions.length > 0) {
+            setCompletions((prev) => [...prev, ...removedCompletions]);
+          }
           handleSupabaseFailure(err, 'Could not delete habit.');
           return;
         }
       }
 
-      if (target) {
+      if (deletedHabit) {
         showToast({
           title: 'Habit removed',
-          description: `"${target.title}" deleted.`,
+          description: `"${deletedHabit.title}" deleted.`,
           variant: 'rose',
         });
       }
     },
-    [habits, completions, supabaseConfigured, user, showToast, handleSupabaseFailure]
+    [supabaseConfigured, user, showToast, handleSupabaseFailure]
   );
 
   const restoreHabit = useCallback(
     async (id: string) => {
-      const target = habits.find((h) => h.id === id);
-      const prevHabits = habits;
-      setHabits((prev) => prev.map((h) => (h.id === id ? restoreHabitEntity(h) : h)));
+      let previousHabit: Habit | undefined;
+      setHabits((prev) => {
+        previousHabit = prev.find((h) => h.id === id);
+        return prev.map((h) => (h.id === id ? restoreHabitEntity(h) : h));
+      });
 
       const client = getSupabaseClient();
       if (supabaseConfigured && client && user) {
         try {
           await setHabitArchivedRow(client, user.id, id, false);
         } catch (err) {
-          setHabits(prevHabits);
+          if (previousHabit) {
+            const backup = previousHabit;
+            setHabits((prev) => prev.map((h) => (h.id === id ? backup : h)));
+          }
           handleSupabaseFailure(err, 'Could not restore habit.');
           return;
         }
       }
 
-      if (target) {
+      if (previousHabit) {
         showToast({
           title: 'Habit restored',
-          description: `"${target.title}" is active again.`,
+          description: `"${previousHabit.title}" is active again.`,
           variant: 'sage',
         });
       }
     },
-    [habits, supabaseConfigured, user, showToast, handleSupabaseFailure]
+    [supabaseConfigured, user, showToast, handleSupabaseFailure]
   );
 
   const archiveHabit = useCallback(
     async (id: string) => {
       const todayKey = getTodayKey();
-      const target = habits.find((h) => h.id === id);
-      const prevHabits = habits;
-      setHabits((prev) =>
-        prev.map((h) => (h.id === id ? archiveHabitEntity(h, todayKey) : h))
-      );
+      let previousHabit: Habit | undefined;
+      setHabits((prev) => {
+        previousHabit = prev.find((h) => h.id === id);
+        return prev.map((h) => (h.id === id ? archiveHabitEntity(h, todayKey) : h));
+      });
 
       const client = getSupabaseClient();
       if (supabaseConfigured && client && user) {
         try {
           await setHabitArchivedRow(client, user.id, id, true, todayKey);
         } catch (err) {
-          setHabits(prevHabits);
+          if (previousHabit) {
+            const backup = previousHabit;
+            setHabits((prev) => prev.map((h) => (h.id === id ? backup : h)));
+          }
           handleSupabaseFailure(err, 'Could not archive habit.');
           return;
         }
       }
 
-      if (target) {
+      if (previousHabit) {
         showToast({
           title: 'Habit archived',
-          description: `"${target.title}" moved to archive; analytics preserved.`,
+          description: `"${previousHabit.title}" moved to archive.`,
           variant: 'neutral',
           actionLabel: 'Undo',
           onAction: () => {
@@ -745,7 +1206,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         });
       }
     },
-    [habits, supabaseConfigured, user, showToast, restoreHabit, handleSupabaseFailure]
+    [supabaseConfigured, user, showToast, restoreHabit, handleSupabaseFailure]
   );
 
   const toggleHabitCompletion = useCallback(
@@ -754,13 +1215,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
         (c) => c.habitId === habitId && c.date === dateKey
       );
       const shouldComplete = !alreadyCompleted;
-      const prevCompletions = completions;
+      const habit = habits.find((h) => h.id === habitId);
+      const skillDomain = habit ? mapCategoryToSkillDomain(habit.category) : 'Discipline';
+      const xpKey = `${habitId}:${dateKey}`;
 
-      const { nextCompletions } = toggleCompletionRecord(completions, habitId, dateKey);
-      setCompletions(nextCompletions);
+      setCompletions((prev) => toggleCompletionRecord(prev, habitId, dateKey).nextCompletions);
 
       if (shouldComplete) {
-        triggerCompanionBurst('happy-jump');
+        triggerCompanionBurst('celebrating');
       }
 
       const client = getSupabaseClient();
@@ -772,28 +1234,42 @@ export function AppProvider({ children }: { children: ReactNode }) {
           dateKey,
           shouldComplete
         )
-          .then((savedRecord) => {
+          .then(async (savedRecord) => {
             if (shouldComplete && savedRecord) {
               setCompletions((curr) =>
                 curr.map((c) =>
                   c.habitId === habitId && c.date === dateKey ? savedRecord : c
                 )
               );
+              await applyLocalAndServerXp('habit_completion', xpKey, skillDomain);
+            } else if (!shouldComplete) {
+              await revokeLocalAndServerXp('habit_completion', xpKey);
             }
           })
           .catch((err) => {
-            setCompletions(prevCompletions);
+            setCompletions((curr) =>
+              toggleCompletionRecord(curr, habitId, dateKey).nextCompletions
+            );
             handleSupabaseFailure(err, 'Could not save habit completion.');
           });
+      } else {
+        if (shouldComplete) {
+          void applyLocalAndServerXp('habit_completion', xpKey, skillDomain);
+        } else {
+          void revokeLocalAndServerXp('habit_completion', xpKey);
+        }
       }
 
       return shouldComplete;
     },
     [
       completions,
+      habits,
       supabaseConfigured,
       user,
       triggerCompanionBurst,
+      applyLocalAndServerXp,
+      revokeLocalAndServerXp,
       handleSupabaseFailure,
     ]
   );
@@ -816,6 +1292,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 draft.gratitude.length > 0
                   ? draft.gratitude
                   : sameDate?.gratitude ?? [],
+              achievements:
+                draft.achievements && draft.achievements.length > 0
+                  ? draft.achievements
+                  : sameDate?.achievements ?? [],
             },
             targetEditId
           );
@@ -828,10 +1308,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             return next.sort((a, b) => b.date.localeCompare(a.date));
           });
 
-          showToast({
-            title: targetEditId ? 'Reflection updated' : 'Journal entry saved',
-            variant: 'sage',
-          });
+          await applyLocalAndServerXp('journal_entry', saved.date, 'Creativity');
           return saved;
         } catch (err) {
           handleSupabaseFailure(err, 'Could not save journal entry.');
@@ -845,14 +1322,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         saved = result.savedEntry;
         return result.nextEntries;
       });
-      showToast({
-        title: editingId ? 'Reflection updated' : 'Journal entry saved',
-        description: 'Held safely in your in-memory demo journal.',
-        variant: 'sage',
-      });
+      await applyLocalAndServerXp('journal_entry', draft.date, 'Creativity');
       return saved;
     },
-    [supabaseConfigured, user, journalEntries, showToast, handleSupabaseFailure]
+    [supabaseConfigured, user, journalEntries, applyLocalAndServerXp, handleSupabaseFailure]
   );
 
   const saveMoodForDate = useCallback(
@@ -861,9 +1334,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       await saveJournalEntry(
         {
           date: dateKey,
+          title: existing?.title ?? '',
           mood,
           reflection: existing?.reflection ?? '',
           gratitude: existing?.gratitude ?? [],
+          achievements: existing?.achievements ?? [],
         },
         existing?.id
       );
@@ -873,31 +1348,47 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const deleteJournalEntry = useCallback(
     async (id: string) => {
-      const prevEntries = journalEntries;
-      setJournalEntries((prev) => prev.filter((e) => e.id !== id));
+      let deletedEntry: JournalEntry | undefined;
+      setJournalEntries((prev) => {
+        deletedEntry = prev.find((e) => e.id === id);
+        return prev.filter((e) => e.id !== id);
+      });
 
       const client = getSupabaseClient();
       if (supabaseConfigured && client && user) {
         try {
           await deleteJournalEntryRow(client, user.id, id);
         } catch (err) {
-          setJournalEntries(prevEntries);
+          if (deletedEntry) {
+            const backup = deletedEntry;
+            setJournalEntries((prev) =>
+              [backup, ...prev].sort((a, b) => b.date.localeCompare(a.date))
+            );
+          }
           handleSupabaseFailure(err, 'Could not delete journal entry.');
           return;
         }
       }
-      showToast({ title: 'Entry deleted', variant: 'rose' });
+      showToast({ title: 'Journal entry deleted', variant: 'rose' });
     },
-    [journalEntries, supabaseConfigured, user, showToast, handleSupabaseFailure]
+    [supabaseConfigured, user, showToast, handleSupabaseFailure]
   );
 
   const recordFocusSession = useCallback(
     async (sessionDraft: Omit<FocusSessionRecord, 'id'>) => {
+      const linkedHabit = sessionDraft.habitId
+        ? habits.find((h) => h.id === sessionDraft.habitId)
+        : undefined;
+      const domain = linkedHabit ? mapCategoryToSkillDomain(linkedHabit.category) : 'Discipline';
+
       const client = getSupabaseClient();
       if (supabaseConfigured && client && user) {
         try {
           const saved = await insertFocusSessionRow(client, user.id, sessionDraft);
           setFocusSessions((prev) => [saved, ...prev]);
+          if (saved.phase === 'focus') {
+            await applyLocalAndServerXp('focus_session', saved.id, domain);
+          }
         } catch (err) {
           handleSupabaseFailure(err, 'Could not save focus session.');
         }
@@ -906,43 +1397,643 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       const localRecord: FocusSessionRecord = {
         ...sessionDraft,
-        id: `focus-${Date.now()}`,
+        id: `focus-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       };
       setFocusSessions((prev) => [localRecord, ...prev]);
+      if (localRecord.phase === 'focus') {
+        await applyLocalAndServerXp('focus_session', localRecord.id, domain);
+      }
+    },
+    [habits, supabaseConfigured, user, applyLocalAndServerXp, handleSupabaseFailure]
+  );
+
+  const createCalendarEvent = useCallback(
+    async (draft: CalendarEventDraft): Promise<CalendarEvent | null> => {
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user) {
+        try {
+          const saved = await upsertCalendarEventRow(client, user.id, draft);
+          setCalendarEvents((prev) => [...prev, saved]);
+          showToast({
+            title: `${draft.kind === 'deadline' ? 'Deadline' : draft.kind === 'event' ? 'Event' : 'Task'} scheduled`,
+            description: saved.title,
+            variant: 'sage',
+          });
+          return saved;
+        } catch (err) {
+          handleSupabaseFailure(err, 'Could not save schedule item.');
+          return null;
+        }
+      }
+
+      const now = new Date().toISOString();
+      const created: CalendarEvent = {
+        id: `evt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: draft.title.trim(),
+        notes: draft.notes?.trim() || undefined,
+        date: draft.date,
+        startTime: draft.startTime || undefined,
+        endTime: draft.endTime || undefined,
+        kind: draft.kind,
+        color: draft.color,
+        completed: false,
+        linkedHabitId: draft.linkedHabitId,
+        createdAt: now,
+        updatedAt: now,
+      };
+      setCalendarEvents((prev) => [...prev, created]);
+      showToast({
+        title: 'Schedule item added',
+        description: created.title,
+        variant: 'sage',
+      });
+      return created;
+    },
+    [supabaseConfigured, user, showToast, handleSupabaseFailure]
+  );
+
+  const editCalendarEvent = useCallback(
+    async (id: string, draft: CalendarEventDraft) => {
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user) {
+        try {
+          const updated = await upsertCalendarEventRow(client, user.id, draft, id);
+          setCalendarEvents((prev) => prev.map((e) => (e.id === id ? updated : e)));
+          showToast({ title: 'Schedule updated', variant: 'sage' });
+        } catch (err) {
+          handleSupabaseFailure(err, 'Could not update schedule item.');
+        }
+        return;
+      }
+
+      const now = new Date().toISOString();
+      setCalendarEvents((prev) =>
+        prev.map((e) =>
+          e.id === id
+            ? {
+                ...e,
+                title: draft.title.trim(),
+                notes: draft.notes?.trim() || undefined,
+                date: draft.date,
+                startTime: draft.startTime || undefined,
+                endTime: draft.endTime || undefined,
+                kind: draft.kind,
+                color: draft.color,
+                linkedHabitId: draft.linkedHabitId,
+                updatedAt: now,
+              }
+            : e
+        )
+      );
+      showToast({ title: 'Schedule updated', variant: 'sage' });
+    },
+    [supabaseConfigured, user, showToast, handleSupabaseFailure]
+  );
+
+  const toggleCalendarEvent = useCallback(
+    async (id: string) => {
+      const target = calendarEvents.find((e) => e.id === id);
+      if (!target) return;
+      const nextDone = !target.completed;
+
+      setCalendarEvents((prev) =>
+        prev.map((e) =>
+          e.id === id
+            ? {
+                ...e,
+                completed: nextDone,
+                completedAt: nextDone ? new Date().toISOString() : undefined,
+              }
+            : e
+        )
+      );
+      if (nextDone) triggerCompanionBurst('celebrating');
+
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user) {
+        try {
+          await toggleCalendarEventRow(client, user.id, id, nextDone);
+        } catch (err) {
+          setCalendarEvents((prev) => prev.map((e) => (e.id === id ? target : e)));
+          handleSupabaseFailure(err, 'Could not update task completion.');
+        }
+      }
+    },
+    [calendarEvents, supabaseConfigured, user, triggerCompanionBurst, handleSupabaseFailure]
+  );
+
+  const deleteCalendarEvent = useCallback(
+    async (id: string) => {
+      let backup: CalendarEvent | undefined;
+      setCalendarEvents((prev) => {
+        backup = prev.find((e) => e.id === id);
+        return prev.filter((e) => e.id !== id);
+      });
+
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user) {
+        try {
+          await deleteCalendarEventRow(client, user.id, id);
+        } catch (err) {
+          if (backup) {
+            const restored = backup;
+            setCalendarEvents((prev) => [...prev, restored]);
+          }
+          handleSupabaseFailure(err, 'Could not delete item.');
+          return;
+        }
+      }
+      showToast({ title: 'Schedule item removed', variant: 'rose' });
+    },
+    [supabaseConfigured, user, showToast, handleSupabaseFailure]
+  );
+
+  // ============================================================================
+  // MY JOURNEY — GOALS & MILESTONES
+  // ============================================================================
+
+  const createGoal = useCallback(
+    async (draft: GoalDraft): Promise<Goal | null> => {
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
+        try {
+          const saved = await upsertGoalWithMilestonesRow(client, user.id, draft);
+          setGoals((prev) => [saved, ...prev]);
+          showToast({ title: 'Goal created', description: saved.title, variant: 'sage' });
+          return saved;
+        } catch (err) {
+          handleSupabaseFailure(err, 'Could not create goal.');
+          return null;
+        }
+      }
+
+      const now = new Date().toISOString();
+      const goalId = `goal-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const created: Goal = {
+        id: goalId,
+        title: draft.title.trim(),
+        description: draft.description?.trim() || undefined,
+        horizon: draft.horizon,
+        category: draft.category,
+        skillDomain: draft.skillDomain,
+        priority: draft.priority,
+        status: 'active',
+        deadline: draft.deadline || undefined,
+        targetValue: Math.max(1, draft.targetValue),
+        currentValue: Math.max(0, draft.currentValue),
+        unit: draft.unit.trim() || '%',
+        personalReward: draft.personalReward?.trim() || undefined,
+        linkedHabitIds: draft.linkedHabitIds,
+        milestones: draft.milestones.map((m, idx) => ({
+          id: m.id ?? `local-ms-${Date.now()}-${idx}`,
+          goalId,
+          title: m.title.trim(),
+          targetValue: m.targetValue,
+          completed: Boolean(m.completed),
+          completedAt: m.completed ? now : undefined,
+          sortOrder: idx,
+        })),
+        progressHistory: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      setGoals((prev) => [created, ...prev]);
+      showToast({ title: 'Goal created', description: created.title, variant: 'sage' });
+      return created;
+    },
+    [supabaseConfigured, user, showToast, handleSupabaseFailure]
+  );
+
+  const editGoal = useCallback(
+    async (id: string, draft: GoalDraft) => {
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
+        try {
+          const updated = await upsertGoalWithMilestonesRow(client, user.id, draft, id);
+          setGoals((prev) => prev.map((g) => (g.id === id ? updated : g)));
+          showToast({ title: 'Goal updated', variant: 'sage' });
+        } catch (err) {
+          handleSupabaseFailure(err, 'Could not update goal.');
+        }
+        return;
+      }
+
+      const now = new Date().toISOString();
+      setGoals((prev) =>
+        prev.map((g) => {
+          if (g.id !== id) return g;
+          return {
+            ...g,
+            title: draft.title.trim(),
+            description: draft.description?.trim() || undefined,
+            horizon: draft.horizon,
+            category: draft.category,
+            skillDomain: draft.skillDomain,
+            priority: draft.priority,
+            deadline: draft.deadline || undefined,
+            targetValue: Math.max(1, draft.targetValue),
+            currentValue: Math.max(0, draft.currentValue),
+            unit: draft.unit.trim() || '%',
+            personalReward: draft.personalReward?.trim() || undefined,
+            linkedHabitIds: draft.linkedHabitIds,
+            milestones: draft.milestones.map((m, idx) => ({
+              id: m.id ?? `local-ms-${Date.now()}-${idx}`,
+              goalId: id,
+              title: m.title.trim(),
+              targetValue: m.targetValue,
+              completed: Boolean(m.completed),
+              completedAt: m.completed ? now : undefined,
+              sortOrder: idx,
+            })),
+            updatedAt: now,
+          };
+        })
+      );
+      showToast({ title: 'Goal updated', variant: 'sage' });
+    },
+    [supabaseConfigured, user, showToast, handleSupabaseFailure]
+  );
+
+  const logGoalProgress = useCallback(
+    async (id: string, delta: number, note?: string) => {
+      const target = goals.find((g) => g.id === id);
+      if (!target) return;
+      const nextVal = Math.max(0, Math.round((target.currentValue + delta) * 100) / 100);
+      const reachedGoal = nextVal >= target.targetValue && target.status !== 'completed';
+      const entry: GoalProgressLogEntry = {
+        id: `plog-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        date: getTodayKey(),
+        delta,
+        totalAfter: nextVal,
+        note: note?.trim() || undefined,
+      };
+      const nextHistory = [entry, ...target.progressHistory].slice(0, 40);
+      const nextStatus: GoalStatus = reachedGoal ? 'completed' : target.status;
+      const completedAt = reachedGoal ? new Date().toISOString() : target.completedAt;
+
+      setGoals((prev) =>
+        prev.map((g) =>
+          g.id === id
+            ? {
+                ...g,
+                currentValue: nextVal,
+                status: nextStatus,
+                completedAt,
+                progressHistory: nextHistory,
+                updatedAt: new Date().toISOString(),
+              }
+            : g
+        )
+      );
+
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
+        try {
+          await updateGoalProgressAndStatusRow(client, user.id, id, {
+            currentValue: nextVal,
+            status: nextStatus,
+            completedAt: completedAt ?? null,
+            progressHistory: nextHistory,
+          });
+        } catch (err) {
+          handleSupabaseFailure(err, 'Could not save progress update.');
+          return;
+        }
+      }
+
+      if (reachedGoal) {
+        await applyLocalAndServerXp('goal_completion', id, target.skillDomain);
+        showToast({
+          title: 'Goal completed! (+100 XP)',
+          description: target.personalReward
+            ? `Reward unlocked: ${target.personalReward}`
+            : target.title,
+          variant: 'sage',
+        });
+      } else {
+        showToast({
+          title: `Logged +${delta} ${target.unit}`,
+          description: `${nextVal} / ${target.targetValue} ${target.unit}`,
+          variant: 'sage',
+        });
+      }
+    },
+    [goals, supabaseConfigured, user, applyLocalAndServerXp, handleSupabaseFailure, showToast]
+  );
+
+  const setGoalStatus = useCallback(
+    async (id: string, status: GoalStatus) => {
+      const target = goals.find((g) => g.id === id);
+      if (!target) return;
+      const wasCompleted = target.status === 'completed';
+      const nextCompletedAt =
+        status === 'completed' ? new Date().toISOString() : target.completedAt;
+      const nextCurrent =
+        status === 'completed' ? Math.max(target.currentValue, target.targetValue) : target.currentValue;
+
+      setGoals((prev) =>
+        prev.map((g) =>
+          g.id === id
+            ? {
+                ...g,
+                status,
+                currentValue: nextCurrent,
+                completedAt: nextCompletedAt,
+                updatedAt: new Date().toISOString(),
+              }
+            : g
+        )
+      );
+
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
+        try {
+          await updateGoalProgressAndStatusRow(client, user.id, id, {
+            status,
+            currentValue: nextCurrent,
+            completedAt: nextCompletedAt ?? null,
+          });
+        } catch (err) {
+          handleSupabaseFailure(err, 'Could not update goal status.');
+          return;
+        }
+      }
+
+      if (status === 'completed' && !wasCompleted) {
+        await applyLocalAndServerXp('goal_completion', id, target.skillDomain);
+        showToast({
+          title: 'Major goal completed! (+100 XP)',
+          description: target.title,
+          variant: 'sage',
+        });
+      } else if (wasCompleted && status !== 'completed') {
+        await revokeLocalAndServerXp('goal_completion', id);
+      }
+    },
+    [goals, supabaseConfigured, user, applyLocalAndServerXp, revokeLocalAndServerXp, handleSupabaseFailure, showToast]
+  );
+
+  const toggleGoalMilestone = useCallback(
+    async (goalId: string, milestoneId: string) => {
+      const goal = goals.find((g) => g.id === goalId);
+      const ms = goal?.milestones.find((m) => m.id === milestoneId);
+      if (!goal || !ms) return;
+      const nextCompleted = !ms.completed;
+
+      setGoals((prev) =>
+        prev.map((g) =>
+          g.id !== goalId
+            ? g
+            : {
+                ...g,
+                milestones: g.milestones.map((m) =>
+                  m.id === milestoneId
+                    ? {
+                        ...m,
+                        completed: nextCompleted,
+                        completedAt: nextCompleted ? new Date().toISOString() : undefined,
+                      }
+                    : m
+                ),
+              }
+        )
+      );
+
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
+        try {
+          await toggleGoalMilestoneRow(client, user.id, milestoneId, nextCompleted);
+        } catch (err) {
+          handleSupabaseFailure(err, 'Could not update milestone.');
+          return;
+        }
+      }
+
+      if (nextCompleted) {
+        await applyLocalAndServerXp('milestone_completion', milestoneId, goal.skillDomain);
+        showToast({ title: 'Milestone reached! (+50 XP)', description: ms.title, variant: 'sage' });
+      } else {
+        await revokeLocalAndServerXp('milestone_completion', milestoneId);
+      }
+    },
+    [goals, supabaseConfigured, user, applyLocalAndServerXp, revokeLocalAndServerXp, handleSupabaseFailure, showToast]
+  );
+
+  const deleteGoal = useCallback(
+    async (id: string) => {
+      let backup: Goal | undefined;
+      setGoals((prev) => {
+        backup = prev.find((g) => g.id === id);
+        return prev.filter((g) => g.id !== id);
+      });
+
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
+        try {
+          await deleteGoalRow(client, user.id, id);
+        } catch (err) {
+          if (backup) {
+            const restored = backup;
+            setGoals((prev) => [restored, ...prev]);
+          }
+          handleSupabaseFailure(err, 'Could not delete goal.');
+          return;
+        }
+      }
+      showToast({ title: 'Goal removed', variant: 'rose' });
+    },
+    [supabaseConfigured, user, showToast, handleSupabaseFailure]
+  );
+
+  // ============================================================================
+  // MY ROOM, OUTFIT, ACTIVITY, PET & BREAK ROOM SCORES
+  // ============================================================================
+
+  const saveRoomLayout = useCallback(
+    async (layout: PlacedRoomItem[]) => {
+      setCompanionProgression((cp) => ({ ...cp, roomLayout: layout }));
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
+        try {
+          await saveCompanionRoomVisualsRow(client, user.id, { roomLayout: layout });
+        } catch (err) {
+          handleSupabaseFailure(err, 'Could not save room layout.');
+          return;
+        }
+      }
+      showToast({ title: 'Study room saved', variant: 'sage' });
+    },
+    [supabaseConfigured, user, handleSupabaseFailure, showToast]
+  );
+
+  const setRoomLighting = useCallback(
+    async (roomLighting: RoomLightingMode) => {
+      setCompanionProgression((cp) => ({ ...cp, roomLighting }));
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
+        try {
+          await saveCompanionRoomVisualsRow(client, user.id, { roomLighting });
+        } catch (err) {
+          handleSupabaseFailure(err, 'Could not update lighting.');
+        }
+      }
     },
     [supabaseConfigured, user, handleSupabaseFailure]
   );
 
+  const setCompanionOutfit = useCallback(
+    async (outfitId: CompanionOutfitId) => {
+      setCompanionProgression((cp) => ({ ...cp, currentOutfitId: outfitId }));
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
+        try {
+          await saveCompanionRoomVisualsRow(client, user.id, { currentOutfitId: outfitId });
+        } catch (err) {
+          handleSupabaseFailure(err, 'Could not equip outfit.');
+        }
+      }
+    },
+    [supabaseConfigured, user, handleSupabaseFailure]
+  );
+
+  const setCompanionActivity = useCallback(
+    async (activity: CompanionState) => {
+      setCompanionProgression((cp) => ({ ...cp, currentActivity: activity }));
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
+        try {
+          await saveCompanionRoomVisualsRow(client, user.id, { currentActivity: activity });
+        } catch (err) {
+          handleSupabaseFailure(err, 'Could not save activity.');
+        }
+      }
+    },
+    [supabaseConfigured, user, handleSupabaseFailure]
+  );
+
+  const updateVirtualPet = useCallback(
+    async (patch: Partial<VirtualPetPreferences>) => {
+      let nextPet!: VirtualPetPreferences;
+      setCompanionProgression((cp) => {
+        nextPet = { ...cp.pet, ...patch };
+        return { ...cp, pet: nextPet };
+      });
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
+        try {
+          await saveCompanionRoomVisualsRow(client, user.id, { pet: nextPet });
+        } catch (err) {
+          handleSupabaseFailure(err, 'Could not save pet preferences.');
+        }
+      }
+    },
+    [supabaseConfigured, user, handleSupabaseFailure]
+  );
+
+  const recordBreakGameScore = useCallback(
+    async (scoreDraft: Omit<GameScoreRecord, 'id'>) => {
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
+        try {
+          const saved = await insertGameScoreRow(client, user.id, scoreDraft);
+          if (saved) {
+            setGameScores((prev) => [saved, ...prev].slice(0, 50));
+            return;
+          }
+        } catch (err) {
+          handleSupabaseFailure(err, 'Could not record game score.');
+          return;
+        }
+      }
+
+      const local: GameScoreRecord = {
+        ...scoreDraft,
+        id: `score-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      };
+      setGameScores((prev) => [local, ...prev].slice(0, 50));
+    },
+    [supabaseConfigured, user, handleSupabaseFailure]
+  );
+
+  const startPomodoroBreak = useCallback(
+    (
+      minutes: number,
+      phase: 'short-break' | 'long-break',
+      habitId?: string,
+      taskTitle?: string
+    ) => {
+      const totalMs = Math.max(1, minutes) * 60_000;
+      setActiveBreak({
+        active: true,
+        endAtMs: Date.now() + totalMs,
+        totalMs,
+        phase,
+        habitId,
+        taskTitle,
+      });
+    },
+    []
+  );
+
+  const extendPomodoroBreak = useCallback((extraMinutes: number) => {
+    setActiveBreak((prev) => {
+      if (!prev) return null;
+      const base = Math.max(Date.now(), prev.endAtMs);
+      return {
+        ...prev,
+        active: true,
+        endAtMs: base + Math.max(1, extraMinutes) * 60_000,
+      };
+    });
+  }, []);
+
+  const clearPomodoroBreak = useCallback(() => {
+    setActiveBreak(null);
+  }, []);
+
   const resetDemoWorkspace = useCallback(() => {
     if (supabaseConfigured) return;
     const fresh = createDemoSeedData();
+    profileRef.current = fresh.profile;
     setProfile(fresh.profile);
     setHabits(fresh.habits);
     setCompletions(fresh.completions);
     setJournalEntries(fresh.journalEntries);
+    setCalendarEvents(fresh.calendarEvents);
+    setGoals(fresh.goals);
+    setXpEvents(fresh.xpEvents);
+    setCompanionProgression(fresh.companionProgression);
+    setGameScores([]);
     setFocusSessions([]);
     showToast({
-      title: 'Demo workspace reset',
-      description: 'Restored sample habits, streaks, and journal entries.',
+      title: 'Demo workspace restored',
+      description: 'Sample goals, habits, streaks, and journal notes reloaded.',
       variant: 'sage',
     });
   }, [supabaseConfigured, showToast]);
 
-  const clearWorkspaceToEmpty = useCallback(async () => {
+  const clearWorkspaceToEmpty = useCallback(async (): Promise<boolean> => {
     const client = getSupabaseClient();
     if (supabaseConfigured && client && user) {
       try {
         await deleteAllUserWorkspaceRows(client, user.id);
+        await deleteAllJourneyAndRoomRows(client, user.id);
+        clearLocalSecurityPreferences(user.id);
+        saveLocalCustomWallpaper(user.id, undefined, undefined);
       } catch (err) {
-        handleSupabaseFailure(err, 'Could not clear server workspace.');
-        return;
+        handleSupabaseFailure(err, 'Could not delete workspace data.');
+        return false;
       }
+    } else {
+      clearLocalSecurityPreferences('demo-local');
+      saveLocalCustomWallpaper('demo-local', undefined, undefined);
     }
     clearInMemoryUserWorkspace();
     showToast({
       title: 'Workspace cleared',
       variant: 'neutral',
     });
+    return true;
   }, [
     supabaseConfigured,
     user,
@@ -964,11 +2055,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setActiveReminderAlert(null);
       showToast({
         title: `Snoozed for ${minutes} min`,
-        description: `${profile.companionName} will remind you about "${title}" shortly.`,
+        description: `${profileRef.current.companionName} will remind you about "${title}".`,
         variant: 'neutral',
       });
     },
-    [activeReminderAlert, profile.companionName, showToast]
+    [activeReminderAlert, showToast]
+  );
+
+  const rescheduleActiveAlert = useCallback(
+    async (newTimeHHmm: string) => {
+      if (!activeReminderAlert) return;
+      const targetHabit = habits.find((h) => h.id === activeReminderAlert.habitId);
+      if (targetHabit) {
+        await updateHabitReminder(targetHabit.id, {
+          enabled: true,
+          time: newTimeHHmm,
+          weekdays: targetHabit.reminder?.weekdays ?? targetHabit.weekdays,
+        });
+      }
+      setActiveReminderAlert(null);
+      showToast({
+        title: `Rescheduled for ${newTimeHHmm}`,
+        description: activeReminderAlert.habitTitle,
+        variant: 'sage',
+      });
+    },
+    [activeReminderAlert, habits, updateHabitReminder, showToast]
   );
 
   const dismissActiveAlert = useCallback(() => {
@@ -985,8 +2097,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toggleHabitCompletion(activeReminderAlert.habitId, todayKey);
     }
     showToast({
-      title: 'Completed from reminder',
-      description: `"${activeReminderAlert.habitTitle}" checked off.`,
+      title: 'Checked off',
+      description: `"${activeReminderAlert.habitTitle}" completed.`,
       variant: 'sage',
     });
     setActiveReminderAlert(null);
@@ -999,55 +2111,62 @@ export function AppProvider({ children }: { children: ReactNode }) {
         habits.find((h) => !h.archived && h.reminder?.enabled) ??
         habits.find((h) => !h.archived);
 
-      const title = target?.title ?? 'Morning Reflection & Tea';
-      const time = target?.reminder?.time ?? format(new Date(), 'HH:mm');
-      playAlarmSound(profile.notifications.sound);
-      showBrowserNotification(`${profile.companionName} check-in`, title);
+      const title = target?.title ?? 'Revise Network Analysis';
+      const time = target?.reminder?.time ?? target?.scheduledTime ?? '16:00';
+      playAlarmSound(profileRef.current.notifications.sound);
+      showBrowserNotification(`${profileRef.current.companionName} check-in`, title);
       setActiveReminderAlert({
         id: `rem-preview-${Date.now()}`,
         habitId: target?.id ?? 'preview',
         habitTitle: title,
         scheduledTime: time,
-        mode: profile.notifications.mode,
+        mode: profileRef.current.notifications.mode,
         firedAt: Date.now(),
+        category: target?.category,
       });
     },
-    [habits, profile.notifications.sound, profile.notifications.mode, profile.companionName]
+    [habits]
   );
 
   const updateSecurityPreferences = useCallback(
     (patch: Partial<Omit<SecurityPreferences, 'appPinHash' | 'journalPinHash'>>) => {
-      setSecurity((prev) => ({ ...prev, ...patch }));
+      updateAndPersistSecurity((prev) => ({ ...prev, ...patch }));
     },
-    []
+    [updateAndPersistSecurity]
   );
 
-  const setAppPin = useCallback(async (pin: string) => {
-    const hashed = await hashPin(pin);
-    setSecurity((prev) => ({ ...prev, appPinHash: hashed }));
-    setIsAppLocked(false);
-  }, []);
+  const setAppPin = useCallback(
+    async (pin: string) => {
+      const hashed = await hashPin(pin);
+      updateAndPersistSecurity((prev) => ({ ...prev, appPinHash: hashed }));
+      setIsAppLocked(false);
+    },
+    [updateAndPersistSecurity]
+  );
 
   const removeAppPin = useCallback(() => {
-    setSecurity((prev) => ({
+    updateAndPersistSecurity((prev) => ({
       ...prev,
       appPinHash: null,
       biometricEnabled: false,
       biometricCredentialId: null,
     }));
     setIsAppLocked(false);
-  }, []);
+  }, [updateAndPersistSecurity]);
 
-  const setJournalPin = useCallback(async (pin: string) => {
-    const hashed = await hashPin(pin);
-    setSecurity((prev) => ({ ...prev, journalPinHash: hashed }));
-    setIsJournalUnlocked(true);
-  }, []);
+  const setJournalPin = useCallback(
+    async (pin: string) => {
+      const hashed = await hashPin(pin);
+      updateAndPersistSecurity((prev) => ({ ...prev, journalPinHash: hashed }));
+      setIsJournalUnlocked(true);
+    },
+    [updateAndPersistSecurity]
+  );
 
   const removeJournalPin = useCallback(() => {
-    setSecurity((prev) => ({ ...prev, journalPinHash: null }));
+    updateAndPersistSecurity((prev) => ({ ...prev, journalPinHash: null }));
     setIsJournalUnlocked(true);
-  }, []);
+  }, [updateAndPersistSecurity]);
 
   const lockAppNow = useCallback(() => {
     if (!security.appPinHash) return;
@@ -1114,6 +2233,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       completions,
       journalEntries,
       focusSessions,
+      calendarEvents,
+      goals,
+      xpEvents,
+      companionProgression,
+      gameScores,
+      activeBreak,
       profileStatus,
       loadedUserId,
       isWorkspaceLoading,
@@ -1125,6 +2250,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       showToast,
       dismissToast,
       updateProfile,
+      updateWallpaper,
+      updateCompanionSettings,
       setTheme,
       completeOnboarding,
       createHabit,
@@ -1138,12 +2265,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
       saveJournalEntry,
       deleteJournalEntry,
       recordFocusSession,
+      createCalendarEvent,
+      editCalendarEvent,
+      toggleCalendarEvent,
+      deleteCalendarEvent,
+      createGoal,
+      editGoal,
+      logGoalProgress,
+      setGoalStatus,
+      toggleGoalMilestone,
+      deleteGoal,
+      saveRoomLayout,
+      setRoomLighting,
+      setCompanionOutfit,
+      setCompanionActivity,
+      updateVirtualPet,
+      recordBreakGameScore,
+      startPomodoroBreak,
+      extendPomodoroBreak,
+      clearPomodoroBreak,
       resetDemoWorkspace,
       clearWorkspaceToEmpty,
       companionBurst,
       triggerCompanionBurst,
       activeReminderAlert,
       snoozeActiveAlert,
+      rescheduleActiveAlert,
       dismissActiveAlert,
       completeFromReminder,
       triggerSampleReminder,
@@ -1167,6 +2314,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       completions,
       journalEntries,
       focusSessions,
+      calendarEvents,
+      goals,
+      xpEvents,
+      companionProgression,
+      gameScores,
+      activeBreak,
       profileStatus,
       loadedUserId,
       isWorkspaceLoading,
@@ -1177,6 +2330,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       showToast,
       dismissToast,
       updateProfile,
+      updateWallpaper,
+      updateCompanionSettings,
       setTheme,
       completeOnboarding,
       createHabit,
@@ -1190,12 +2345,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
       saveJournalEntry,
       deleteJournalEntry,
       recordFocusSession,
+      createCalendarEvent,
+      editCalendarEvent,
+      toggleCalendarEvent,
+      deleteCalendarEvent,
+      createGoal,
+      editGoal,
+      logGoalProgress,
+      setGoalStatus,
+      toggleGoalMilestone,
+      deleteGoal,
+      saveRoomLayout,
+      setRoomLighting,
+      setCompanionOutfit,
+      setCompanionActivity,
+      updateVirtualPet,
+      recordBreakGameScore,
+      startPomodoroBreak,
+      extendPomodoroBreak,
+      clearPomodoroBreak,
       resetDemoWorkspace,
       clearWorkspaceToEmpty,
       companionBurst,
       triggerCompanionBurst,
       activeReminderAlert,
       snoozeActiveAlert,
+      rescheduleActiveAlert,
       dismissActiveAlert,
       completeFromReminder,
       triggerSampleReminder,
