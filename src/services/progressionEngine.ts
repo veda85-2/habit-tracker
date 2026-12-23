@@ -1,9 +1,14 @@
 import { differenceInCalendarDays, startOfDay } from 'date-fns';
 import {
   SKILL_DOMAINS,
+  type CoinSourceType,
+  type CoinTransaction,
   type Goal,
   type HabitCategory,
+  type ShopCatalogItem,
   type SkillDomain,
+  type UserInventoryItem,
+  type UserWallet,
   type XpEvent,
   type XpSourceType,
 } from '../types';
@@ -16,6 +21,37 @@ export const XP_AWARD_TABLE: Record<XpSourceType, number> = {
   milestone_completion: 50,
   goal_completion: 100,
 };
+
+/**
+ * Earned Bloom Coin reward schedule — strictly separated from XP progression.
+ * Mirrors PostgreSQL `award_bloom_coins` server constants.
+ */
+export const COIN_AWARD_TABLE: Record<
+  Extract<
+    CoinSourceType,
+    | 'habit_completion'
+    | 'focus_session'
+    | 'journal_entry'
+    | 'milestone_completion'
+    | 'goal_completion'
+  >,
+  number
+> = {
+  habit_completion: 5,
+  focus_session: 15,
+  journal_entry: 10,
+  milestone_completion: 50,
+  goal_completion: 150,
+};
+
+export function createEmptyWallet(): UserWallet {
+  return {
+    coinBalance: 0,
+    lifetimeEarned: 0,
+    lifetimeSpent: 0,
+    updatedAt: new Date().toISOString(),
+  };
+}
 
 export function createEmptySkillXpMap(): Record<SkillDomain, number> {
   return {
@@ -184,6 +220,243 @@ export function revokeXpLedgerEvent(
     nextEvents,
     revokedNow: true,
     xpDeducted: existing.xpAmount,
+  };
+}
+
+/**
+ * Idempotently credits Bloom Coins keyed by `(sourceType, sourceKey)`.
+ * Prevents duplicate rewards and prevents spend -> undo -> redo coin farming
+ * by bounding re-awards to `reclaimedAmount` (mirrors `award_bloom_coins` SQL RPC).
+ */
+export function applyCoinLedgerReward(
+  wallet: UserWallet,
+  transactions: CoinTransaction[],
+  sourceType: keyof typeof COIN_AWARD_TABLE,
+  sourceKey: string,
+  description = ''
+): {
+  nextWallet: UserWallet;
+  nextTransactions: CoinTransaction[];
+  awardedNow: boolean;
+  coinDelta: number;
+} {
+  const cleanKey = sourceKey.trim();
+  const rewardAmount = COIN_AWARD_TABLE[sourceType];
+  const existingIdx = transactions.findIndex(
+    (tx) =>
+      tx.txType === 'reward' &&
+      tx.sourceType === sourceType &&
+      tx.sourceKey === cleanKey
+  );
+
+  if (existingIdx >= 0) {
+    const existing = transactions[existingIdx]!;
+    if (!existing.revoked) {
+      return {
+        nextWallet: wallet,
+        nextTransactions: transactions,
+        awardedNow: false,
+        coinDelta: 0,
+      };
+    }
+
+    const reAward = Math.max(0, Math.min(rewardAmount, existing.reclaimedAmount));
+    const nextBalance = wallet.coinBalance + reAward;
+    const nowIso = new Date().toISOString();
+    const nextWallet: UserWallet = {
+      ...wallet,
+      coinBalance: nextBalance,
+      lifetimeEarned: wallet.lifetimeEarned + reAward,
+      updatedAt: nowIso,
+    };
+    const nextTransactions = transactions.map((tx, idx) =>
+      idx === existingIdx
+        ? {
+            ...tx,
+            revoked: false,
+            reclaimedAmount: 0,
+            balanceAfter: nextBalance,
+          }
+        : tx
+    );
+    return {
+      nextWallet,
+      nextTransactions,
+      awardedNow: reAward > 0,
+      coinDelta: reAward,
+    };
+  }
+
+  const nextBalance = wallet.coinBalance + rewardAmount;
+  const nowIso = new Date().toISOString();
+  const nextWallet: UserWallet = {
+    ...wallet,
+    coinBalance: nextBalance,
+    lifetimeEarned: wallet.lifetimeEarned + rewardAmount,
+    updatedAt: nowIso,
+  };
+  const createdTx: CoinTransaction = {
+    id: `coin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    txType: 'reward',
+    sourceType,
+    sourceKey: cleanKey,
+    amount: rewardAmount,
+    reclaimedAmount: 0,
+    balanceAfter: nextBalance,
+    description: description.slice(0, 180),
+    revoked: false,
+    createdAt: nowIso,
+  };
+
+  return {
+    nextWallet,
+    nextTransactions: [createdTx, ...transactions],
+    awardedNow: true,
+    coinDelta: rewardAmount,
+  };
+}
+
+/**
+ * Safely reclaims Bloom Coins upon undoing a completion/milestone/goal without
+ * ever forcing the user's wallet below zero.
+ */
+export function revokeCoinLedgerReward(
+  wallet: UserWallet,
+  transactions: CoinTransaction[],
+  sourceType: keyof typeof COIN_AWARD_TABLE,
+  sourceKey: string
+): {
+  nextWallet: UserWallet;
+  nextTransactions: CoinTransaction[];
+  revokedNow: boolean;
+  coinDeducted: number;
+} {
+  const cleanKey = sourceKey.trim();
+  const existingIdx = transactions.findIndex(
+    (tx) =>
+      tx.txType === 'reward' &&
+      tx.sourceType === sourceType &&
+      tx.sourceKey === cleanKey &&
+      !tx.revoked
+  );
+
+  if (existingIdx < 0) {
+    return {
+      nextWallet: wallet,
+      nextTransactions: transactions,
+      revokedNow: false,
+      coinDeducted: 0,
+    };
+  }
+
+  const existing = transactions[existingIdx]!;
+  const deduct = Math.max(0, Math.min(wallet.coinBalance, existing.amount));
+  const nextBalance = wallet.coinBalance - deduct;
+  const nowIso = new Date().toISOString();
+
+  const nextWallet: UserWallet = {
+    ...wallet,
+    coinBalance: nextBalance,
+    lifetimeEarned: Math.max(0, wallet.lifetimeEarned - deduct),
+    updatedAt: nowIso,
+  };
+  const nextTransactions = transactions.map((tx, idx) =>
+    idx === existingIdx
+      ? {
+          ...tx,
+          revoked: true,
+          reclaimedAmount: deduct,
+          balanceAfter: nextBalance,
+        }
+      : tx
+  );
+
+  return {
+    nextWallet,
+    nextTransactions,
+    revokedNow: true,
+    coinDeducted: deduct,
+  };
+}
+
+/**
+ * Local transactional purchase mirror for Demo / Pre-SQL-migration preview.
+ * Prevents duplicate ownership of non-consumables and negative balances.
+ */
+export function purchaseShopItemLocal(
+  wallet: UserWallet,
+  transactions: CoinTransaction[],
+  inventory: UserInventoryItem[],
+  item: ShopCatalogItem
+): {
+  ok: boolean;
+  errorCode?: 'ALREADY_OWNED' | 'INSUFFICIENT_COINS';
+  nextWallet: UserWallet;
+  nextTransactions: CoinTransaction[];
+  nextInventory: UserInventoryItem[];
+} {
+  if (!item.isConsumable && inventory.some((entry) => entry.itemId === item.id)) {
+    return {
+      ok: false,
+      errorCode: 'ALREADY_OWNED',
+      nextWallet: wallet,
+      nextTransactions: transactions,
+      nextInventory: inventory,
+    };
+  }
+
+  if (wallet.coinBalance < item.priceCoins) {
+    return {
+      ok: false,
+      errorCode: 'INSUFFICIENT_COINS',
+      nextWallet: wallet,
+      nextTransactions: transactions,
+      nextInventory: inventory,
+    };
+  }
+
+  const nextBalance = wallet.coinBalance - item.priceCoins;
+  const nowIso = new Date().toISOString();
+  const nextWallet: UserWallet = {
+    ...wallet,
+    coinBalance: nextBalance,
+    lifetimeSpent: wallet.lifetimeSpent + item.priceCoins,
+    updatedAt: nowIso,
+  };
+
+  let nextTransactions = transactions;
+  if (item.priceCoins > 0) {
+    const purchaseTx: CoinTransaction = {
+      id: `coin-buy-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      txType: 'purchase',
+      sourceType: 'shop_purchase',
+      sourceKey: `shop:${item.id}:${Date.now()}`,
+      amount: -item.priceCoins,
+      reclaimedAmount: 0,
+      balanceAfter: nextBalance,
+      itemId: item.id,
+      description: `Purchased ${item.name}`,
+      revoked: false,
+      createdAt: nowIso,
+    };
+    nextTransactions = [purchaseTx, ...transactions];
+  }
+
+  const nextInventory: UserInventoryItem[] = [
+    ...inventory.filter((entry) => entry.itemId !== item.id),
+    {
+      itemId: item.id,
+      equipped: true,
+      acquiredVia: item.starterOwned ? 'starter' : 'purchase',
+      purchasedAt: nowIso,
+    },
+  ];
+
+  return {
+    ok: true,
+    nextWallet,
+    nextTransactions,
+    nextInventory,
   };
 }
 

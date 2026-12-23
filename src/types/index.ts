@@ -164,10 +164,37 @@ export type CompanionPersonalityMode =
 export type CompanionInteractionFrequency = 'quiet' | 'balanced' | 'lively';
 
 export type CompanionOutfitId =
+  | 'purple-oversized-hoodie'
+  | 'coral-cardigan'
+  | 'lavender-pajamas'
+  | 'casual-college'
+  | 'formal-internship'
+  | 'winter-sweater'
   | 'lavender-hoodie'
   | 'starlight-cardigan'
   | 'neon-cyber-jacket'
   | 'winter-hearth-scarf';
+
+export type CompanionHairstyleId =
+  | 'short-bob'
+  | 'ponytail'
+  | 'long-hair'
+  | 'messy-bun'
+  | 'braids';
+
+export type CompanionAccessoryId =
+  | 'headphones'
+  | 'glasses'
+  | 'hairpins'
+  | 'watches'
+  | 'headbands';
+
+export interface CharacterAppearance {
+  outfitId: CompanionOutfitId;
+  hairstyleId: CompanionHairstyleId;
+  accessoryIds: CompanionAccessoryId[];
+  personality: CompanionPersonalityMode;
+}
 
 export interface CompanionSettings {
   visible: boolean;
@@ -176,6 +203,8 @@ export interface CompanionSettings {
   personality?: CompanionPersonalityMode;
   interactionFrequency?: CompanionInteractionFrequency;
   outfitId?: CompanionOutfitId;
+  hairstyleId?: CompanionHairstyleId;
+  accessoryIds?: CompanionAccessoryId[];
 }
 
 export type ReminderMode = 'gentle' | 'strict';
@@ -436,17 +465,33 @@ export interface PlacedRoomItem {
   xPct: number; // 4..94
   yPct: number; // 18..90
   scale?: number;
+  zIndex?: number;
+}
+
+export interface RoomConfiguration {
+  items: PlacedRoomItem[];
+  activeThemeId: string;
+  updatedAt: string | null;
 }
 
 export type RoomLightingMode = 'auto' | 'day' | 'night';
 
+export type PetSpeciesId = 'cat' | 'puppy' | 'bunny' | 'hamster';
 export type PetCoatId = 'lavender' | 'calico' | 'tuxedo' | 'cream';
-export type PetActivityState = 'sleeping' | 'walking' | 'playing' | 'sitting';
+export type PetAccessoryId =
+  | 'none'
+  | 'pet-acc-coral-bell'
+  | 'pet-acc-star-ribbon'
+  | 'pet-acc-lavender-bandana'
+  | 'pet-acc-tiny-beret';
+export type PetActivityState = 'sleeping' | 'walking' | 'stretching' | 'playing' | 'sitting';
 
 export interface VirtualPetPreferences {
   enabled: boolean;
+  species: PetSpeciesId;
   name: string;
   coat: PetCoatId;
+  accessory: PetAccessoryId;
   collarColor: string;
 }
 
@@ -455,12 +500,88 @@ export interface CompanionProgression {
   level: number;
   currentOutfitId: CompanionOutfitId;
   currentActivity: CompanionState;
+  appearance: CharacterAppearance;
   unlockedItemIds: string[];
   unlockedAchievementKeys: string[];
   skillXp: Record<SkillDomain, number>;
   roomLayout: PlacedRoomItem[];
+  roomConfig: RoomConfiguration;
   roomLighting: RoomLightingMode;
   pet: VirtualPetPreferences;
+}
+
+// ============================================================================
+// BLOOM COINS, WALLET LEDGER, SHOP CATALOG & INVENTORY (STRICTLY SEPARATE FROM XP)
+// ============================================================================
+
+export type CoinSourceType =
+  | 'habit_completion'
+  | 'focus_session'
+  | 'journal_entry'
+  | 'milestone_completion'
+  | 'goal_completion'
+  | 'shop_purchase'
+  | 'system_migration';
+
+export type CoinTransactionType = 'reward' | 'purchase' | 'refund';
+
+export interface UserWallet {
+  coinBalance: number;
+  lifetimeEarned: number;
+  lifetimeSpent: number;
+  updatedAt: string;
+}
+
+export interface CoinTransaction {
+  id: string;
+  txType: CoinTransactionType;
+  sourceType: CoinSourceType;
+  sourceKey: string;
+  amount: number;
+  reclaimedAmount: number;
+  balanceAfter: number;
+  itemId?: string;
+  description: string;
+  revoked: boolean;
+  createdAt: string;
+}
+
+export type ShopCategoryId =
+  | 'outfits'
+  | 'hairstyles'
+  | 'accessories'
+  | 'furniture'
+  | 'lighting'
+  | 'decorations'
+  | 'pet-accessories'
+  | 'room-themes';
+
+export interface ShopCatalogItem {
+  id: string;
+  name: string;
+  category: ShopCategoryId;
+  description: string;
+  priceCoins: number;
+  assetPath?: string | null;
+  isConsumable: boolean;
+  starterOwned: boolean;
+  sortOrder: number;
+  roomPlacement?: {
+    xPct: number;
+    yPct: number;
+    scale: number;
+    zIndex: number;
+    bounds: { minX: number; maxX: number; minY: number; maxY: number };
+    mode: 'standalone' | 'upgrade-overlay';
+    upgradesTargetLabel?: string;
+  };
+}
+
+export interface UserInventoryItem {
+  itemId: string;
+  equipped: boolean;
+  acquiredVia: 'starter' | 'purchase' | 'achievement' | 'migration';
+  purchasedAt: string;
 }
 
 export type BreakGameId = 'memory' | 'stroop' | 'sequence' | 'pattern';

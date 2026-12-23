@@ -301,8 +301,8 @@ export function AnimeCompanion({
         <circle cx="99" cy="179" r="2.6" fill="#FF686B" />
         <circle cx="121" cy="179" r="2.6" fill="#FF686B" />
 
-        {/* Cozy Scarf trim for Hearth outfit */}
-        {outfitId === 'winter-hearth-scarf' && (
+        {/* Cozy Scarf trim for Hearth / Winter Sweater outfits */}
+        {(outfitId === 'winter-hearth-scarf' || outfitId === 'winter-sweater') && (
           <path
             d="M72 136C92 147 128 147 148 136C151 148 142 157 124 156L114 176L98 156C82 156 70 148 72 136Z"
             fill="#FFE4CA"

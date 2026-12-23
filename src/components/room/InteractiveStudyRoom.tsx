@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { MoveHorizontal, Sparkles } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Move, MoveHorizontal, Sparkles } from 'lucide-react';
 import { usePrefersReducedMotion } from '../../hooks/useReducedMotion';
 import {
   ROOM_BASE_ASSETS,
   ROOM_EFFECT_ASSETS,
+  ROOM_FURNITURE_THUMBS,
   ROOM_HOTSPOTS,
   ROOM_SCENERY_URLS,
   resolveMiraPoseFromCompanionState,
@@ -12,14 +13,21 @@ import {
 } from '../../services/roomAssetManifest';
 import { getRoomAtmosphereProfile } from '../../services/roomLighting';
 import {
+  DEFAULT_SHOP_CATALOG,
+  clampRoomItemPlacement,
+} from '../../services/shopCatalog';
+import {
   getWallpaperById,
   resolveEffectiveWallpaperId,
 } from '../../services/wallpaperCatalog';
 import type {
+  CharacterAppearance,
   CompanionOutfitId,
   CompanionState,
   PetActivityState,
+  PlacedRoomItem,
   RoomLightingMode,
+  ShopCatalogItem,
   VirtualPetPreferences,
   WallpaperPreferences,
 } from '../../types';
@@ -32,6 +40,7 @@ interface InteractiveStudyRoomProps {
   companionName: string;
   companionVisible: boolean;
   companionOutfit: CompanionOutfitId;
+  companionAppearance?: CharacterAppearance;
   companionActivity: CompanionState;
   overridePose?: MiraPoseId | null;
   animationsEnabled: boolean;
@@ -39,11 +48,19 @@ interface InteractiveStudyRoomProps {
   lampOn: boolean;
   restMode: boolean;
   customizeHighlight: boolean;
+  decorationMode?: boolean;
+  placedItems?: PlacedRoomItem[];
+  activeRoomThemeId?: string;
+  selectedDecorId?: string | null;
+  shopCatalog?: ShopCatalogItem[];
   pet: VirtualPetPreferences;
   petActivity: PetActivityState;
   onHotspotClick: (id: RoomHotspotId) => void;
   onCharacterClick: () => void;
   onPetClick: () => void;
+  onSelectDecorItem?: (itemId: string | null) => void;
+  onDragDecorItem?: (itemId: string, xPct: number, yPct: number) => void;
+  onDragEndDecorItem?: (itemId: string) => void;
 }
 
 const WINDOW_RAIN = [
@@ -71,11 +88,20 @@ const WINDOW_STARS = [
   { top: '22%', left: '85%', delay: '1.3s' },
 ];
 
+const PROP_WIDTH_PCT: Record<string, number> = {
+  'decor-indoor-plant': 11.5,
+  'decor-telescope': 12.8,
+  'furniture-gaming-chair': 13.8,
+  'item-succulent': 8.2,
+  'decor-sakura-mug': 6.8,
+};
+
 export function InteractiveStudyRoom({
   wallpaper,
   companionName,
   companionVisible,
   companionOutfit,
+  companionAppearance,
   companionActivity,
   overridePose,
   animationsEnabled,
@@ -83,18 +109,27 @@ export function InteractiveStudyRoom({
   lampOn,
   restMode,
   customizeHighlight,
+  decorationMode = false,
+  placedItems = [],
+  activeRoomThemeId = 'default',
+  selectedDecorId = null,
+  shopCatalog = DEFAULT_SHOP_CATALOG,
   pet,
   petActivity,
   onHotspotClick,
   onCharacterClick,
   onPetClick,
+  onSelectDecorItem,
+  onDragDecorItem,
+  onDragEndDecorItem,
 }: InteractiveStudyRoomProps) {
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const [hoveredHotspot, setHoveredHotspot] = useState<RoomHotspotId | null>(null);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
   const [showSwipeHint, setShowSwipeHint] = useState(true);
   const osReducedMotion = usePrefersReducedMotion();
 
-  // Center narrow-viewport horizontal scroll gently on the desk & Mira initially & on breakpoint resize
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (!el) return;
@@ -138,6 +173,44 @@ export function InteractiveStudyRoom({
     ? 'relaxing'
     : overridePose ?? resolveMiraPoseFromCompanionState(companionActivity);
 
+  const catalogById = useMemo(
+    () => new Map(shopCatalog.map((c) => [c.id, c])),
+    [shopCatalog]
+  );
+
+  const hasBookshelfUpgrade = placedItems.some(
+    (p) => p.itemId === 'furniture-bookshelf-upgrade'
+  );
+  const hasWorkbenchUpgrade = placedItems.some(
+    (p) => p.itemId === 'furniture-workbench-upgrade'
+  );
+  const hasMoonLampUpgrade = placedItems.some(
+    (p) => p.itemId === 'lighting-moon-lamp'
+  );
+  const hasFairyGarland = placedItems.some(
+    (p) => p.itemId === 'item-fairy-lights'
+  );
+
+  const computeStagePct = useCallback((clientX: number, clientY: number) => {
+    const stage = stageRef.current;
+    if (!stage) return null;
+    const rect = stage.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      rawX: ((clientX - rect.left) / rect.width) * 100,
+      rawY: ((clientY - rect.top) / rect.height) * 100,
+    };
+  }, []);
+
+  const standalonePlacedItems = useMemo(
+    () =>
+      placedItems.filter((item) => {
+        const def = catalogById.get(item.itemId);
+        return def?.roomPlacement?.mode === 'standalone';
+      }),
+    [placedItems, catalogById]
+  );
+
   return (
     <div
       ref={scrollContainerRef}
@@ -145,10 +218,13 @@ export function InteractiveStudyRoom({
         if (showSwipeHint) setShowSwipeHint(false);
       }}
       aria-label="Interactive anime bedroom study environment"
-      className="relative h-dvh w-full overflow-x-auto overflow-y-hidden bg-[#120926] touch-pan-x flex items-center select-none"
+      className={cn(
+        'relative h-dvh w-full overflow-x-auto overflow-y-hidden bg-[#120926] flex items-center select-none',
+        draggingId ? 'touch-none' : 'touch-pan-x'
+      )}
     >
-      {/* Mobile subtle panoramic swipe cue (disappears on scroll or after 3.8s) */}
-      {showSwipeHint && (
+      {/* Mobile subtle panoramic swipe cue */}
+      {showSwipeHint && !decorationMode && (
         <div
           aria-hidden="true"
           className="md:hidden pointer-events-none fixed bottom-24 left-1/2 -translate-x-1/2 z-40 inline-flex items-center gap-1.5 rounded-full bg-[#160D30]/80 border border-[#E8D9FF]/25 px-3 py-1 text-[11px] font-medium text-[#FFF9FC] backdrop-blur-md shadow-md"
@@ -158,14 +234,18 @@ export function InteractiveStudyRoom({
         </div>
       )}
 
-      {/* Preserved 16:9 Panoramic Room Coordinate Stage (Zero Artwork Stretching) */}
+      {/* Preserved 16:9 Panoramic Room Coordinate Stage */}
       <div
+        ref={stageRef}
+        onClick={() => {
+          if (decorationMode) onSelectDecorItem?.(null);
+        }}
         className="relative m-auto shrink-0 aspect-[16/9] h-full md:h-auto md:w-full md:min-h-full overflow-hidden"
         style={{
           minWidth: 'calc(100dvh * 16 / 9)',
         }}
       >
-        {/* LAYER 0: Interchangeable Window Scenery behind open wood casements */}
+        {/* LAYER 0: Interchangeable Window Scenery */}
         <div
           aria-hidden="true"
           style={{
@@ -185,7 +265,6 @@ export function InteractiveStudyRoom({
             className="h-full w-full object-cover object-top scale-[1.14] transition-opacity duration-500"
           />
 
-          {/* Scenery-Matched Window Atmosphere */}
           {motionActive && (
             <div className="pointer-events-none absolute inset-0 overflow-hidden">
               {weatherKind === 'rain' &&
@@ -250,123 +329,265 @@ export function InteractiveStudyRoom({
           className="pointer-events-none absolute inset-0 z-20 h-full w-full object-fill transition-[filter] duration-700"
         />
 
-        {/* LAYER 3: Local-Time & Rest Mode Atmospheric Lighting Overlay */}
+        {/* LAYER 3: Atmospheric Lighting & Premium Room Theme Glaze */}
         <div
           aria-hidden="true"
           style={{
             background: restMode
               ? 'radial-gradient(circle at 18% 66%, rgba(255, 198, 130, 0.14) 0%, rgba(18, 10, 42, 0.56) 65%)'
-              : atmosphere.ambientTintGradient,
+              : activeRoomThemeId === 'theme-starlight-observatory'
+                ? 'radial-gradient(circle at 52% 24%, rgba(118, 43, 238, 0.22) 0%, rgba(20, 12, 48, 0.34) 70%)'
+                : activeRoomThemeId === 'theme-sakura-tea-study'
+                  ? 'radial-gradient(circle at 46% 32%, rgba(255, 130, 152, 0.20) 0%, rgba(36, 15, 48, 0.24) 72%)'
+                  : atmosphere.ambientTintGradient,
           }}
           className="pointer-events-none absolute inset-0 z-25 transition-all duration-700"
         />
 
-        {/* LAYER 4: Moon Lamp, Fairy String Lights & Workbench Oscilloscope Warmth */}
+        {/* LAYER 4: Moon Lamp, Bookshelf Upgrade, Workbench Upgrade & Overhead Fairy Lights */}
         <img
           src={ROOM_EFFECT_ASSETS.moonLampGlow}
           alt=""
           aria-hidden="true"
           loading="lazy"
           decoding="async"
-          style={{ opacity: atmosphere.lampGlowOpacity }}
+          style={{
+            opacity: hasMoonLampUpgrade
+              ? Math.min(1, atmosphere.lampGlowOpacity + 0.24)
+              : atmosphere.lampGlowOpacity,
+          }}
           className="pointer-events-none absolute left-[63%] top-[27%] w-[18%] aspect-square z-25 mix-blend-screen transition-opacity duration-500"
         />
 
         <span
           aria-hidden="true"
-          style={{ opacity: atmosphere.workbenchGlowOpacity }}
-          className="pointer-events-none absolute right-[1%] top-[41%] h-[13%] w-[9%] rounded-full bg-[#52E5FF]/24 blur-xl z-25 transition-opacity duration-500"
+          style={{
+            opacity: hasWorkbenchUpgrade
+              ? Math.min(1, atmosphere.workbenchGlowOpacity + 0.42)
+              : atmosphere.workbenchGlowOpacity,
+          }}
+          className="pointer-events-none absolute right-[1%] top-[41%] h-[14%] w-[10%] rounded-full bg-[#52E5FF]/28 blur-xl z-25 transition-opacity duration-500"
         />
 
         <span
           aria-hidden="true"
-          style={{ opacity: atmosphere.fairyLightOpacity }}
-          className="pointer-events-none absolute left-[9%] top-[8%] h-[32%] w-[13%] rounded-full bg-[#FFD28E]/18 blur-2xl z-25 transition-opacity duration-500"
+          style={{
+            opacity: hasBookshelfUpgrade
+              ? Math.min(1, atmosphere.fairyLightOpacity + 0.38)
+              : atmosphere.fairyLightOpacity,
+          }}
+          className="pointer-events-none absolute left-[9%] top-[8%] h-[34%] w-[14%] rounded-full bg-[#FFD28E]/24 blur-2xl z-25 transition-opacity duration-500"
         />
 
-        {/* LAYER 5: Grounded Interactive Anime Companion (Mira) & Virtual Pet (Mochi) */}
+        {hasFairyGarland && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute left-[28%] top-[2%] w-[49%] h-[8%] z-26 flex items-start justify-around px-2"
+          >
+            {Array.from({ length: 11 }).map((_, idx) => (
+              <span
+                key={idx}
+                style={{ transform: `translateY(${idx % 2 === 0 ? 4 : 9}px)` }}
+                className="h-2 w-2 rounded-full bg-[#FFE39A] shadow-[0_0_10px_#FFD166]"
+              />
+            ))}
+          </div>
+        )}
+
+        {/* LAYER 5: Grounded Interactive Companion (Mira) & Virtual Pet */}
         {companionVisible && (
           <MiraRoomCharacter
             name={companionName}
             pose={activePose}
             outfitId={companionOutfit}
+            appearance={companionAppearance}
             animationsEnabled={animationsEnabled && !wallpaper.lowPowerMode}
             nightLit={atmosphere.phase === 'night'}
             highlightInteractive={customizeHighlight}
-            onClick={onCharacterClick}
+            onClick={() => {
+              if (!decorationMode) onCharacterClick();
+            }}
           />
         )}
 
         {pet.enabled && (
           <RoomPetSprite
             name={pet.name}
+            species={pet.species}
             coat={pet.coat}
+            accessory={pet.accessory}
             activity={petActivity}
             animationsEnabled={animationsEnabled && !wallpaper.lowPowerMode}
             nightLit={atmosphere.phase === 'night'}
             highlightInteractive={customizeHighlight}
-            onClick={onPetClick}
+            onClick={() => {
+              if (!decorationMode) onPetClick();
+            }}
           />
         )}
 
-        {/* LAYER 6: Keyboard-Accessible Grounded Object Hotspots */}
-        {ROOM_HOTSPOTS.map((spot) => {
-          const isHovered = hoveredHotspot === spot.id;
+        {/* LAYER 5.5: Movable Standalone Purchased Decor & Furniture */}
+        {standalonePlacedItems.map((placed) => {
+          const def = catalogById.get(placed.itemId);
+          const spriteSrc = def?.assetPath ?? ROOM_FURNITURE_THUMBS[placed.itemId];
+          if (!def || !spriteSrc) return null;
+
+          const clamped = clampRoomItemPlacement(
+            placed.itemId,
+            placed.xPct,
+            placed.yPct,
+            placed.zIndex
+          );
+          const widthPct = PROP_WIDTH_PCT[placed.itemId] ?? 10;
+          const isSelected = decorationMode && selectedDecorId === placed.itemId;
+          const isDragging = draggingId === placed.itemId;
+          const flipHorizontal = placed.itemId === 'furniture-gaming-chair';
+
           return (
-            <button
-              key={spot.id}
-              type="button"
-              onClick={() => onHotspotClick(spot.id)}
-              onMouseEnter={() => setHoveredHotspot(spot.id)}
-              onMouseLeave={() => setHoveredHotspot(null)}
-              onFocus={() => setHoveredHotspot(spot.id)}
-              onBlur={() => setHoveredHotspot(null)}
-              aria-label={`${spot.title}: ${spot.actionLabel}`}
+            <div
+              key={placed.itemId}
+              role={decorationMode ? 'button' : undefined}
+              tabIndex={decorationMode ? 0 : undefined}
+              aria-label={
+                decorationMode
+                  ? `${def.name} placed at ${Math.round(clamped.xPct)}%, ${Math.round(clamped.yPct)}% — drag to reposition`
+                  : def.name
+              }
+              onClick={(e) => {
+                if (!decorationMode) return;
+                e.stopPropagation();
+                onSelectDecorItem?.(placed.itemId);
+              }}
+              onPointerDown={(e) => {
+                if (!decorationMode) return;
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                onSelectDecorItem?.(placed.itemId);
+                setDraggingId(placed.itemId);
+              }}
+              onPointerMove={(e) => {
+                if (!decorationMode || draggingId !== placed.itemId) return;
+                const coords = computeStagePct(e.clientX, e.clientY);
+                if (!coords) return;
+                onDragDecorItem?.(placed.itemId, coords.rawX, coords.rawY);
+              }}
+              onPointerUp={(e) => {
+                if (draggingId !== placed.itemId) return;
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }
+                setDraggingId(null);
+                onDragEndDecorItem?.(placed.itemId);
+              }}
+              onPointerCancel={() => {
+                if (draggingId === placed.itemId) {
+                  setDraggingId(null);
+                  onDragEndDecorItem?.(placed.itemId);
+                }
+              }}
               style={{
-                left: `${spot.xPct}%`,
-                top: `${spot.yPct}%`,
-                width: `${spot.widthPct}%`,
-                height: `${spot.heightPct}%`,
+                left: `${clamped.xPct}%`,
+                top: `${clamped.yPct}%`,
+                width: `${widthPct}%`,
+                zIndex: clamped.zIndex ?? 34,
               }}
               className={cn(
-                'group absolute z-28 rounded-2xl cursor-pointer transition-all duration-200 focus-visible:outline-none',
-                'hover:bg-[#FFF9FC]/[0.06] hover:ring-1 hover:ring-[#FFE3AE]/60',
-                'focus-visible:bg-[#762BEE]/16 focus-visible:ring-2 focus-visible:ring-[#FFF9FC]',
-                customizeHighlight &&
-                  'bg-[#762BEE]/[0.08] ring-1 ring-dashed ring-[#E8D9FF]/65'
+                'absolute -translate-x-1/2 -translate-y-1/2 select-none transition-[box-shadow,transform] duration-150',
+                decorationMode
+                  ? 'cursor-grab active:cursor-grabbing touch-none'
+                  : 'pointer-events-none',
+                isSelected &&
+                  'ring-2 ring-dashed ring-[#FFD166] rounded-2xl bg-[#762BEE]/12 p-1 shadow-[0_0_24px_rgba(255,209,102,0.35)]',
+                isDragging && 'scale-[1.03]'
               )}
             >
-              {/* Subtle tactile sparkle pin shown delicately on Laptop / Lamp / Workbench or hover */}
+              {/* Grounded contact shadow anchoring movable item to wood planks or carpet */}
               <span
                 aria-hidden="true"
-                className={cn(
-                  'pointer-events-none absolute top-2 right-2 flex h-5 w-5 items-center justify-center rounded-full transition-all duration-200',
-                  customizeHighlight || isHovered
-                    ? 'opacity-100 scale-100 bg-[#FFE49E] text-[#211441] shadow-[0_0_12px_rgba(255,228,158,0.85)]'
-                    : spot.id === 'laptop' || spot.id === 'lamp' || spot.id === 'workbench'
-                      ? 'opacity-75 scale-90 text-[#FFE8A3] drop-shadow-[0_0_6px_rgba(255,232,163,0.9)]'
-                      : 'opacity-0'
-                )}
-              >
-                <Sparkles className="h-3 w-3" />
-              </span>
+                className="pointer-events-none absolute -bottom-1 left-1/2 -translate-x-1/2 w-[78%] h-3 rounded-full bg-[#160D30]/45 blur-sm"
+              />
 
-              {/* Clean Floating Label Pill on Hover or Focus */}
-              <span
-                className={cn(
-                  'pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-2 whitespace-nowrap',
-                  'rounded-full bg-[#160D30]/85 border border-[#E8D9FF]/28 px-3 py-1 text-[11px] font-semibold text-[#FFF9FC] backdrop-blur-md shadow-lg',
-                  'transition-all duration-150',
-                  isHovered || customizeHighlight
-                    ? 'opacity-100 translate-y-0'
-                    : 'opacity-0 translate-y-1'
-                )}
-              >
-                {spot.title} · <span className="text-[#FFD9A0]">{spot.actionLabel}</span>
-              </span>
-            </button>
+              <img
+                src={spriteSrc}
+                alt={def.name}
+                draggable={false}
+                style={{
+                  filter:
+                    atmosphere.phase === 'night'
+                      ? 'brightness(0.86) contrast(1.04) drop-shadow(0 6px 14px rgba(22,13,48,0.45))'
+                      : 'drop-shadow(0 6px 12px rgba(22,13,48,0.34))',
+                }}
+                className={cn('block w-full h-auto', flipHorizontal && '-scale-x-100')}
+              />
+
+              {/* Placement Preview Indicator while Selected / Dragging */}
+              {isSelected && (
+                <span className="pointer-events-none absolute -top-7 left-1/2 -translate-x-1/2 whitespace-nowrap inline-flex items-center gap-1 rounded-full bg-[#160D30]/92 border border-[#FFD166]/45 px-2.5 py-0.5 text-[10px] font-bold text-[#FFF9FC] shadow-md">
+                  <Move className="h-2.5 w-2.5 text-[#FFD166]" />
+                  {def.name} · {Math.round(clamped.xPct)}%, {Math.round(clamped.yPct)}% · Z{clamped.zIndex}
+                </span>
+              )}
+            </div>
           );
         })}
+
+        {/* LAYER 6: Keyboard-Accessible Grounded Object Hotspots (suspended during drag-decor mode) */}
+        {!decorationMode &&
+          ROOM_HOTSPOTS.map((spot) => {
+            const isHovered = hoveredHotspot === spot.id;
+            return (
+              <button
+                key={spot.id}
+                type="button"
+                onClick={() => onHotspotClick(spot.id)}
+                onMouseEnter={() => setHoveredHotspot(spot.id)}
+                onMouseLeave={() => setHoveredHotspot(null)}
+                onFocus={() => setHoveredHotspot(spot.id)}
+                onBlur={() => setHoveredHotspot(null)}
+                aria-label={`${spot.title}: ${spot.actionLabel}`}
+                style={{
+                  left: `${spot.xPct}%`,
+                  top: `${spot.yPct}%`,
+                  width: `${spot.widthPct}%`,
+                  height: `${spot.heightPct}%`,
+                }}
+                className={cn(
+                  'group absolute z-28 rounded-2xl cursor-pointer transition-all duration-200 focus-visible:outline-none',
+                  'hover:bg-[#FFF9FC]/[0.06] hover:ring-1 hover:ring-[#FFE3AE]/60',
+                  'focus-visible:bg-[#762BEE]/16 focus-visible:ring-2 focus-visible:ring-[#FFF9FC]',
+                  customizeHighlight &&
+                    'bg-[#762BEE]/[0.08] ring-1 ring-dashed ring-[#E8D9FF]/65'
+                )}
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'pointer-events-none absolute top-2 right-2 flex h-5 w-5 items-center justify-center rounded-full transition-all duration-200',
+                    customizeHighlight || isHovered
+                      ? 'opacity-100 scale-100 bg-[#FFE49E] text-[#211441] shadow-[0_0_12px_rgba(255,228,158,0.85)]'
+                      : spot.id === 'laptop' || spot.id === 'lamp' || spot.id === 'workbench'
+                        ? 'opacity-75 scale-90 text-[#FFE8A3] drop-shadow-[0_0_6px_rgba(255,232,163,0.9)]'
+                        : 'opacity-0'
+                  )}
+                >
+                  <Sparkles className="h-3 w-3" />
+                </span>
+
+                <span
+                  className={cn(
+                    'pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-2 whitespace-nowrap',
+                    'rounded-full bg-[#160D30]/85 border border-[#E8D9FF]/28 px-3 py-1 text-[11px] font-semibold text-[#FFF9FC] backdrop-blur-md shadow-lg',
+                    'transition-all duration-150',
+                    isHovered || customizeHighlight
+                      ? 'opacity-100 translate-y-0'
+                      : 'opacity-0 translate-y-1'
+                  )}
+                >
+                  {spot.title} · <span className="text-[#FFD9A0]">{spot.actionLabel}</span>
+                </span>
+              </button>
+            );
+          })}
       </div>
     </div>
   );

@@ -1,4 +1,5 @@
-import type { CompanionState, WallpaperThemeId } from '../types';
+import type { CompanionOutfitId, CompanionState, PetSpeciesId, WallpaperThemeId } from '../types';
+import { normalizeOutfitId } from './shopCatalog';
 
 export type MiraPoseId =
   | 'sitting-desk'
@@ -20,7 +21,7 @@ export type RoomHotspotId =
 
 export interface RoomAssetMissingEntry {
   assetPath: string;
-  category: 'character' | 'outfit' | 'pet' | 'furniture' | 'effect';
+  category: 'character' | 'outfit' | 'hairstyle' | 'accessory' | 'pet' | 'furniture' | 'effect';
   recommendedDimensions: string;
   description: string;
 }
@@ -48,26 +49,81 @@ export const ROOM_PET_ASSETS = {
   sitting: '/assets/pets/mochi-sitting.png',
 } as const;
 
+export const ROOM_PET_SPECIES_ASSETS: Record<
+  PetSpeciesId,
+  { sitting: string; sleeping?: string }
+> = {
+  cat: {
+    sitting: '/assets/pets/mochi-sitting.png',
+    sleeping: '/assets/pets/mochi-sleeping.png',
+  },
+  puppy: {
+    sitting: '/assets/pets/puppy-sitting.png',
+  },
+  bunny: {
+    sitting: '/assets/pets/bunny-sitting.png',
+  },
+  hamster: {
+    sitting: '/assets/pets/hamster-sitting.png',
+  },
+};
+
 export const ROOM_FURNITURE_THUMBS: Record<string, string> = {
   'item-bed': '/assets/furniture/bed.webp',
   'item-bookshelf': '/assets/furniture/bookshelf.webp',
   'item-bookshelf-decor': '/assets/furniture/bookshelf.webp',
+  'furniture-bookshelf-upgrade': '/assets/furniture/bookshelf.webp',
   'item-plants': '/assets/furniture/plants.webp',
+  'decor-indoor-plant': '/assets/decor/indoor-plant.png',
+  'item-succulent': '/assets/furniture/plants.webp',
   'item-curtains': '/assets/furniture/curtains-wisteria.webp',
   'item-desk': '/assets/furniture/desk.webp',
-  'item-chair': '/assets/furniture/desk.webp',
+  'item-chair': '/assets/decor/gaming-chair.png',
+  'furniture-gaming-chair': '/assets/decor/gaming-chair.png',
   'item-laptop': '/assets/furniture/laptop.webp',
   'item-mech-keyboard': '/assets/furniture/laptop.webp',
   'item-dual-monitors': '/assets/furniture/workbench.webp',
   'item-diary': '/assets/furniture/diary.webp',
   'item-gilded-diary': '/assets/furniture/diary.webp',
+  'decor-sakura-mug': '/assets/furniture/diary.webp',
   'item-lamp': '/assets/furniture/moon-lamp.webp',
-  'item-moon-lamp': '/assets/furniture/moon-lamp.webp',
+  'lighting-moon-lamp': '/assets/furniture/moon-lamp.webp',
   'item-workbench': '/assets/furniture/workbench.webp',
+  'furniture-workbench-upgrade': '/assets/furniture/workbench.webp',
   'item-starlight-halo': '/assets/furniture/curtains-wisteria.webp',
+  'item-fairy-lights': '/assets/furniture/curtains-wisteria.webp',
   'item-yoga-mat': '/assets/furniture/bed.webp',
   'item-trophy': '/assets/furniture/bookshelf.webp',
+  'decor-telescope': '/assets/decor/telescope.png',
+  'purple-oversized-hoodie': '/assets/characters/mira/standing.png',
+  'coral-cardigan': '/assets/characters/mira/standing-coral-cardigan.png',
 };
+
+export function resolveMiraSpriteForOutfit(
+  pose: MiraPoseId,
+  outfitId: CompanionOutfitId
+): { imageUrl: string; usesDedicatedOutfitSprite: boolean } {
+  const canonical = normalizeOutfitId(outfitId);
+  if (canonical === 'coral-cardigan') {
+    if (pose === 'standing' || pose === 'celebrating') {
+      return {
+        imageUrl: '/assets/characters/mira/standing-coral-cardigan.png',
+        usesDedicatedOutfitSprite: true,
+      };
+    }
+    if (pose === 'sitting-desk' || pose === 'studying' || pose === 'typing') {
+      return {
+        imageUrl: '/assets/characters/mira/sitting-coral-cardigan.png',
+        usesDedicatedOutfitSprite: true,
+      };
+    }
+  }
+  const spec = MIRA_POSE_SPECS[pose] ?? MIRA_POSE_SPECS['sitting-desk'];
+  return {
+    imageUrl: spec.imageUrl,
+    usesDedicatedOutfitSprite: canonical === 'purple-oversized-hoodie',
+  };
+}
 
 export interface MiraPoseAssetSpec {
   poseId: MiraPoseId;
@@ -314,55 +370,73 @@ export const MISSING_ROOM_ARTWORK: RoomAssetMissingEntry[] = [
   {
     assetPath: 'public/assets/characters/mira/typing.png',
     category: 'character',
-    recommendedDimensions: '600x760 transparent PNG',
-    description: 'Dedicated two-handed laptop typing pose facing the study laptop screen (currently shares sitting-desk.png).',
+    recommendedDimensions: '600x760 transparent RGBA PNG',
+    description: 'Dedicated two-handed laptop typing pose facing the laptop screen (currently shares sitting-desk.png).',
   },
   {
     assetPath: 'public/assets/characters/mira/studying.png',
     category: 'character',
-    recommendedDimensions: '600x760 transparent PNG',
+    recommendedDimensions: '600x760 transparent RGBA PNG',
     description: 'Distinct chin-resting focused study variant at the desk (currently shares sitting-desk.png).',
   },
   {
     assetPath: 'public/assets/characters/mira/relaxing.png',
     category: 'character',
-    recommendedDimensions: '620x740 transparent PNG',
+    recommendedDimensions: '620x740 transparent RGBA PNG',
     description: 'Lounging against bed pillows without open book for dedicated Rest Mode (currently shares reading.png).',
   },
   {
     assetPath: 'public/assets/room/chair-backrest-foreground.png',
     category: 'furniture',
-    recommendedDimensions: '360x420 transparent PNG',
-    description: 'Clean artist-drawn chair backrest/spindles foreground layer so seated desk poses render behind the wooden spindles.',
+    recommendedDimensions: '360x420 transparent RGBA PNG',
+    description: 'Clean chair backrest/spindles foreground layer so seated poses render naturally tucked behind spindles.',
   },
   {
-    assetPath: 'public/assets/outfits/starlight-cardigan.png',
+    assetPath: 'public/assets/outfits/lavender-pajamas/{standing,sitting-desk}.png',
     category: 'outfit',
-    recommendedDimensions: '640x960 transparent PNG per pose',
-    description: 'Unlockable Starlight Cardigan outfit layer matching Mira rig proportions.',
+    recommendedDimensions: '550x1050 transparent RGBA PNG per pose',
+    description: 'Dedicated anime pajama character pose variants (currently shows layered preview + indicator badge).',
   },
   {
-    assetPath: 'public/assets/outfits/neon-cyber-jacket.png',
+    assetPath: 'public/assets/outfits/casual-college/{standing,sitting-desk}.png',
     category: 'outfit',
-    recommendedDimensions: '640x960 transparent PNG per pose',
-    description: 'Unlockable Tokyo Neon Track Jacket outfit layer matching Mira rig proportions.',
+    recommendedDimensions: '550x1050 transparent RGBA PNG per pose',
+    description: 'Dedicated college knit vest character pose variants (currently shows layered preview + indicator badge).',
   },
   {
-    assetPath: 'public/assets/outfits/winter-hearth-scarf.png',
+    assetPath: 'public/assets/outfits/formal-internship/{standing,sitting-desk}.png',
     category: 'outfit',
-    recommendedDimensions: '640x960 transparent PNG per pose',
-    description: 'Unlockable Fireside Knit & Scarf outfit layer matching Mira rig proportions.',
+    recommendedDimensions: '550x1050 transparent RGBA PNG per pose',
+    description: 'Dedicated plum blazer internship pose variants (currently shows layered preview + indicator badge).',
   },
   {
-    assetPath: 'public/assets/pets/mochi-walking.png',
+    assetPath: 'public/assets/outfits/winter-sweater/{standing,sitting-desk}.png',
+    category: 'outfit',
+    recommendedDimensions: '550x1050 transparent RGBA PNG per pose',
+    description: 'Dedicated cable-knit winter sweater pose variants (currently shows layered preview + indicator badge).',
+  },
+  {
+    assetPath: 'public/assets/hairstyles/{ponytail,long-hair,messy-bun,braids}.png',
+    category: 'hairstyle',
+    recommendedDimensions: '480x520 transparent RGBA PNG aligned to head anchor',
+    description: 'Transparent interchangeable hair layer sprites for Standing & 3/4 Seated poses.',
+  },
+  {
+    assetPath: 'public/assets/accessories/{glasses,watches,headbands}.png',
+    category: 'accessory',
+    recommendedDimensions: '320x320 transparent RGBA PNG',
+    description: 'Raster anime line-art accessory overlays (currently rendered via crisp vector overlays).',
+  },
+  {
+    assetPath: 'public/assets/pets/{puppy,bunny,hamster}-sleeping.png & walking sheets',
     category: 'pet',
-    recommendedDimensions: '460x360 transparent PNG',
-    description: 'Mid-stride walking sprite and Calico/Tuxedo/Cream coat variations for Mochi.',
+    recommendedDimensions: '480x420 transparent RGBA PNG',
+    description: 'Curled sleeping & mid-stride walking variants for Puppy, Bunny, and Hamster (sitting PNGs are live & verified).',
   },
   {
     assetPath: 'public/assets/effects/weather-spritesheet.png',
     category: 'effect',
-    recommendedDimensions: '1024x512 transparent PNG',
-    description: 'Painted raindrop, snowfall, and warm drifting dust-mote overlays (currently rendered via GPU-accelerated CSS effects).',
+    recommendedDimensions: '1024x512 transparent RGBA PNG',
+    description: 'Painted raindrop, snowfall, and warm drifting dust-mote overlays.',
   },
 ];

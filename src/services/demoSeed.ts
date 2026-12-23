@@ -1,23 +1,33 @@
 import { addDays, subDays } from 'date-fns';
 import type {
   CalendarEvent,
+  CoinTransaction,
   CompanionProgression,
   GameScoreRecord,
   Goal,
   Habit,
   HabitCompletion,
   JournalEntry,
+  ShopCatalogItem,
+  UserInventoryItem,
   UserProfile,
+  UserWallet,
   XpEvent,
 } from '../types';
 import { getWeekdayIndex, toDateKey } from '../utils/date';
 import { evaluateAchievementProgress } from './achievementsCatalog';
 import {
+  applyCoinLedgerReward,
   applyXpLedgerEvent,
+  createEmptyWallet,
   mapCategoryToSkillDomain,
   recomputeXpTotalsFromLedger,
 } from './progressionEngine';
 import { createDefaultCompanionProgression } from './roomCatalog';
+import {
+  createStarterInventoryItems,
+  DEFAULT_SHOP_CATALOG,
+} from './shopCatalog';
 import { DEFAULT_WALLPAPER_PREFERENCES } from './wallpaperCatalog';
 import { DEFAULT_COMPANION_SETTINGS } from './workspaceDefaults';
 
@@ -31,6 +41,10 @@ export interface DemoWorkspaceSeed {
   xpEvents: XpEvent[];
   companionProgression: CompanionProgression;
   gameScores: GameScoreRecord[];
+  wallet: UserWallet;
+  coinTransactions: CoinTransaction[];
+  inventory: UserInventoryItem[];
+  shopCatalog: ShopCatalogItem[];
 }
 
 /**
@@ -508,8 +522,10 @@ export function createDemoSeedData(referenceDate: Date = new Date()): DemoWorksp
     },
   ];
 
-  // Derive authentic XP & achievement rewards cleanly from sample records
+  // Derive authentic XP, Bloom Coin ledger, & achievement rewards cleanly from sample records
   let xpEvents: XpEvent[] = [];
+  let wallet = createEmptyWallet();
+  let coinTransactions: CoinTransaction[] = [];
   const habitById = new Map(habits.map((h) => [h.id, h]));
 
   for (const c of completions) {
@@ -521,6 +537,15 @@ export function createDemoSeedData(referenceDate: Date = new Date()): DemoWorksp
       `${c.habitId}:${c.date}`,
       mapCategoryToSkillDomain(h.category)
     ).nextEvents;
+    const cRes = applyCoinLedgerReward(
+      wallet,
+      coinTransactions,
+      'habit_completion',
+      `${c.habitId}:${c.date}`,
+      h.title
+    );
+    wallet = cRes.nextWallet;
+    coinTransactions = cRes.nextTransactions;
   }
 
   for (const j of journalEntries) {
@@ -530,6 +555,15 @@ export function createDemoSeedData(referenceDate: Date = new Date()): DemoWorksp
       j.date,
       'Creativity'
     ).nextEvents;
+    const cRes = applyCoinLedgerReward(
+      wallet,
+      coinTransactions,
+      'journal_entry',
+      j.date,
+      j.title || 'Journal entry'
+    );
+    wallet = cRes.nextWallet;
+    coinTransactions = cRes.nextTransactions;
   }
 
   for (const g of goals) {
@@ -541,6 +575,15 @@ export function createDemoSeedData(referenceDate: Date = new Date()): DemoWorksp
           ms.id,
           g.skillDomain
         ).nextEvents;
+        const cRes = applyCoinLedgerReward(
+          wallet,
+          coinTransactions,
+          'milestone_completion',
+          ms.id,
+          ms.title
+        );
+        wallet = cRes.nextWallet;
+        coinTransactions = cRes.nextTransactions;
       }
     }
   }
@@ -569,6 +612,8 @@ export function createDemoSeedData(referenceDate: Date = new Date()): DemoWorksp
     unlockedItemIds: evalRes.nextUnlockedItems,
   };
 
+  const inventory = createStarterInventoryItems(companionProgression.unlockedItemIds);
+
   return {
     profile,
     habits,
@@ -579,5 +624,9 @@ export function createDemoSeedData(referenceDate: Date = new Date()): DemoWorksp
     xpEvents,
     companionProgression,
     gameScores: [],
+    wallet,
+    coinTransactions,
+    inventory,
+    shopCatalog: DEFAULT_SHOP_CATALOG,
   };
 }

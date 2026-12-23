@@ -483,6 +483,130 @@ async function run() {
     assert.equal(resolveRoomTimePhase('day', new Date(2026, 11, 23, 22, 0)), 'afternoon');
     assert.equal(getRoomAtmosphereProfile('night', true).lampGlowOpacity > 0.9, true);
 
+    // 12. Migration 0003 SQL schema, RLS, Coins, Wardrobe, Pet & Shop Verification
+    const shopMigration = fs.readFileSync(
+      path.join(rootDir, 'supabase', 'migrations', '202612230003_bloom_wardrobe_pets_coins_shop.sql'),
+      'utf8'
+    );
+    for (const tbl of ['user_wallets', 'coin_transactions', 'shop_catalog', 'user_inventory']) {
+      assert.ok(
+        shopMigration.includes(`create table if not exists public.${tbl}`),
+        `Missing shop/coin table: ${tbl}`
+      );
+      assert.ok(
+        shopMigration.includes(`alter table public.${tbl} enable row level security`),
+        `Missing RLS enablement for: ${tbl}`
+      );
+    }
+    assert.ok(shopMigration.includes('revoke insert, update, delete on public.user_wallets from authenticated'));
+    assert.ok(shopMigration.includes('create unique index if not exists uq_coin_reward_source'));
+    assert.ok(shopMigration.includes('constraint uq_user_inventory_item unique (user_id, item_id)'));
+    assert.ok(shopMigration.includes('for update;'), 'Expected row locking in coin/purchase RPCs');
+    assert.ok(shopMigration.includes('create or replace function public.award_bloom_coins'));
+    assert.ok(shopMigration.includes('create or replace function public.revoke_bloom_coins'));
+    assert.ok(shopMigration.includes('create or replace function public.purchase_bloom_shop_item'));
+
+    const {
+      COIN_AWARD_TABLE,
+      createEmptyWallet,
+      applyCoinLedgerReward,
+      revokeCoinLedgerReward,
+      purchaseShopItemLocal,
+    } = await server.ssrLoadModule('/src/services/progressionEngine.ts');
+
+    assert.equal(COIN_AWARD_TABLE.habit_completion, 5);
+    assert.equal(COIN_AWARD_TABLE.focus_session, 15);
+    assert.equal(COIN_AWARD_TABLE.journal_entry, 10);
+    assert.equal(COIN_AWARD_TABLE.milestone_completion, 50);
+    assert.equal(COIN_AWARD_TABLE.goal_completion, 150);
+
+    let testWallet = createEmptyWallet();
+    let testTxs = [];
+    const c1 = applyCoinLedgerReward(testWallet, testTxs, 'habit_completion', 'hab1:2026-12-23', 'Habit');
+    assert.equal(c1.awardedNow, true);
+    assert.equal(c1.coinDelta, 5);
+    testWallet = c1.nextWallet;
+    testTxs = c1.nextTransactions;
+
+    // Duplicate click must yield 0 extra coins
+    const cDup = applyCoinLedgerReward(testWallet, testTxs, 'habit_completion', 'hab1:2026-12-23', 'Habit');
+    assert.equal(cDup.awardedNow, false);
+    assert.equal(cDup.nextWallet.coinBalance, 5);
+
+    // Earn 10 more from journal -> balance 15, buy Indoor Plant (15) -> balance 0
+    const cJour = applyCoinLedgerReward(cDup.nextWallet, cDup.nextTransactions, 'journal_entry', '2026-12-23', 'Journal');
+    assert.equal(cJour.nextWallet.coinBalance, 15);
+
+    const {
+      DEFAULT_SHOP_CATALOG,
+      PET_SPECIES_CATALOG,
+      WARDROBE_OUTFITS,
+      WARDROBE_HAIRSTYLES,
+      WARDROBE_ACCESSORIES,
+      clampRoomItemPlacement,
+      normalizeOutfitId,
+      resolveNaturalPetBehavior,
+    } = await server.ssrLoadModule('/src/services/shopCatalog.ts');
+
+    const indoorPlant = DEFAULT_SHOP_CATALOG.find((i) => i.id === 'decor-indoor-plant');
+    assert.equal(indoorPlant.priceCoins, 15);
+    assert.equal(DEFAULT_SHOP_CATALOG.find((i) => i.id === 'lighting-moon-lamp').priceCoins, 40);
+    assert.equal(DEFAULT_SHOP_CATALOG.find((i) => i.id === 'coral-cardigan').priceCoins, 60);
+    assert.equal(DEFAULT_SHOP_CATALOG.find((i) => i.id === 'headphones').priceCoins, 80);
+    assert.equal(DEFAULT_SHOP_CATALOG.find((i) => i.id === 'furniture-bookshelf-upgrade').priceCoins, 100);
+    assert.equal(DEFAULT_SHOP_CATALOG.find((i) => i.id === 'decor-telescope').priceCoins, 150);
+    assert.equal(DEFAULT_SHOP_CATALOG.find((i) => i.id === 'furniture-gaming-chair').priceCoins, 180);
+    assert.equal(DEFAULT_SHOP_CATALOG.find((i) => i.id === 'furniture-workbench-upgrade').priceCoins, 250);
+
+    const buyOk = purchaseShopItemLocal(cJour.nextWallet, cJour.nextTransactions, [], indoorPlant);
+    assert.equal(buyOk.ok, true);
+    assert.equal(buyOk.nextWallet.coinBalance, 0);
+
+    // Duplicate non-consumable purchase must be blocked
+    const buyDup = purchaseShopItemLocal(buyOk.nextWallet, buyOk.nextTransactions, buyOk.nextInventory, indoorPlant);
+    assert.equal(buyDup.ok, false);
+    assert.equal(buyDup.errorCode, 'ALREADY_OWNED');
+
+    // Insufficient balance must be blocked without negative balance
+    const telescope = DEFAULT_SHOP_CATALOG.find((i) => i.id === 'decor-telescope');
+    const buyShort = purchaseShopItemLocal(buyOk.nextWallet, buyOk.nextTransactions, buyOk.nextInventory, telescope);
+    assert.equal(buyShort.ok, false);
+    assert.equal(buyShort.errorCode, 'INSUFFICIENT_COINS');
+
+    // Undo journal AFTER spending down to 0 must NOT go negative AND re-saving cannot mint extra coins
+    const spentRevoke = revokeCoinLedgerReward(buyOk.nextWallet, buyOk.nextTransactions, 'journal_entry', '2026-12-23');
+    assert.equal(spentRevoke.nextWallet.coinBalance, 0);
+    const farmAttempt = applyCoinLedgerReward(spentRevoke.nextWallet, spentRevoke.nextTransactions, 'journal_entry', '2026-12-23', 'Journal');
+    assert.equal(farmAttempt.coinDelta, 0);
+    assert.equal(farmAttempt.nextWallet.coinBalance, 0);
+
+    // Verify Wardrobe, Pet species & Room Decoration bounds
+    assert.equal(WARDROBE_OUTFITS.length, 6);
+    assert.equal(WARDROBE_HAIRSTYLES.length, 5);
+    assert.equal(WARDROBE_ACCESSORIES.length, 5);
+    assert.equal(PET_SPECIES_CATALOG.length, 4);
+    assert.equal(normalizeOutfitId('lavender-hoodie'), 'purple-oversized-hoodie');
+    assert.equal(normalizeOutfitId('starlight-cardigan'), 'coral-cardigan');
+    assert.equal(resolveNaturalPetBehavior({ isFocusing: false, isOnBreak: true, hourOfDay: 15 }), 'playing');
+    assert.equal(resolveNaturalPetBehavior({ isFocusing: false, isOnBreak: false, hourOfDay: 23 }), 'sleeping');
+    const clampedOut = clampRoomItemPlacement('decor-indoor-plant', 999, 2);
+    assert.equal(clampedOut.xPct, 90);
+    assert.equal(clampedOut.yPct, 42);
+
+    // Verify newly generated transparent sprite files exist on disk
+    for (const rel of [
+      'public/assets/pets/puppy-sitting.png',
+      'public/assets/pets/bunny-sitting.png',
+      'public/assets/pets/hamster-sitting.png',
+      'public/assets/decor/indoor-plant.png',
+      'public/assets/decor/telescope.png',
+      'public/assets/decor/gaming-chair.png',
+      'public/assets/characters/mira/standing-coral-cardigan.png',
+      'public/assets/characters/mira/sitting-coral-cardigan.png',
+    ]) {
+      assert.ok(fs.existsSync(path.join(rootDir, rel)), `Missing extracted anime PNG asset: ${rel}`);
+    }
+
     console.log('ALL_PHASE2_LOCAL_VERIFICATION_PASSED');
   } finally {
     await server.close();

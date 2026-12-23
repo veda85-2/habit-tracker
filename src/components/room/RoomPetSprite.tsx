@@ -1,13 +1,21 @@
 import { memo } from 'react';
 import { motion } from 'framer-motion';
 import { usePrefersReducedMotion } from '../../hooks/useReducedMotion';
-import { ROOM_PET_ASSETS } from '../../services/roomAssetManifest';
-import type { PetActivityState, PetCoatId } from '../../types';
+import { ROOM_PET_SPECIES_ASSETS } from '../../services/roomAssetManifest';
+import { PET_SPECIES_CATALOG } from '../../services/shopCatalog';
+import type {
+  PetAccessoryId,
+  PetActivityState,
+  PetCoatId,
+  PetSpeciesId,
+} from '../../types';
 import { cn } from '../../utils/cn';
 
 interface RoomPetSpriteProps {
   name: string;
+  species?: PetSpeciesId;
   coat: PetCoatId;
+  accessory?: PetAccessoryId;
   activity: PetActivityState;
   animationsEnabled: boolean;
   nightLit?: boolean;
@@ -22,9 +30,19 @@ const COAT_FILTER: Record<PetCoatId, string> = {
   cream: 'sepia(0.18) brightness(1.04) saturate(0.92)',
 };
 
+const ACTIVITY_LABELS: Record<PetActivityState, string> = {
+  sleeping: 'Sleeping',
+  walking: 'Strolling',
+  stretching: 'Stretching',
+  playing: 'Playful',
+  sitting: 'Resting calmly',
+};
+
 export const RoomPetSprite = memo(function RoomPetSprite({
   name,
+  species = 'cat',
   coat,
+  accessory = 'pet-acc-coral-bell',
   activity,
   animationsEnabled,
   nightLit = false,
@@ -37,33 +55,50 @@ export const RoomPetSprite = memo(function RoomPetSprite({
   const isSleeping = activity === 'sleeping';
   const isPlaying = activity === 'playing';
   const isWalking = activity === 'walking';
+  const isStretching = activity === 'stretching';
 
-  const spriteSrc = isSleeping ? ROOM_PET_ASSETS.sleeping : ROOM_PET_ASSETS.sitting;
+  const speciesAssets = ROOM_PET_SPECIES_ASSETS[species] ?? ROOM_PET_SPECIES_ASSETS.cat;
+  const speciesMeta =
+    PET_SPECIES_CATALOG.find((s) => s.id === species) ?? PET_SPECIES_CATALOG[0]!;
+
+  const spriteSrc =
+    isSleeping && speciesAssets.sleeping
+      ? speciesAssets.sleeping
+      : speciesAssets.sitting;
+
+  const baseWidth =
+    isSleeping && speciesMeta.sleepWidthPct
+      ? speciesMeta.sleepWidthPct
+      : speciesMeta.widthPct;
 
   const anchor = isSleeping
-    ? { leftPct: 44.5, topPct: 72.5, widthPct: 11.4 }
+    ? { leftPct: 44.5, topPct: 72.5, widthPct: baseWidth }
     : isWalking
-      ? { leftPct: 37.5, topPct: 61.5, widthPct: 8.6 }
-      : { leftPct: 44.5, topPct: 61.0, widthPct: 8.8 };
+      ? { leftPct: 37.5, topPct: 62.5, widthPct: baseWidth * 0.96 }
+      : isStretching
+        ? { leftPct: 46.0, topPct: 61.8, widthPct: baseWidth }
+        : { leftPct: 44.5, topPct: 61.5, widthPct: baseWidth };
 
   const coatCss = COAT_FILTER[coat] ?? '';
-  const brightnessCss = nightLit ? 'brightness(0.84)' : '';
+  const brightnessCss = isSleeping && !speciesAssets.sleeping ? 'brightness(0.92)' : nightLit ? 'brightness(0.84)' : '';
 
   const motionAnimate = !allowMotion
     ? {}
     : isPlaying
-      ? { y: [0, -6, 0], rotate: [0, -2.5, 2.5, 0] }
+      ? { y: [0, -7, 0, -4, 0], rotate: [0, -3, 3, 0] }
       : isWalking
-        ? { x: [0, 10, 0, -6, 0], y: [0, -2, 0] }
-        : isSleeping
-          ? { scaleY: [1, 1.022, 1] }
-          : { y: [0, -2, 0] };
+        ? { x: [0, 14, 0, -10, 0], y: [0, -2.5, 0, -2, 0] }
+        : isStretching
+          ? { scaleX: [1, 1.07, 1], scaleY: [1, 0.94, 1], y: [0, 2, 0] }
+          : isSleeping
+            ? { scaleY: [1, 1.028, 1] }
+            : { y: [0, -2, 0] };
 
   return (
     <button
       type="button"
       onClick={onClick}
-      aria-label={`${name} the cat (${activity}) — tap to interact`}
+      aria-label={`${name} the ${speciesMeta.label.toLowerCase()} (${ACTIVITY_LABELS[activity]}) — tap to customize or play`}
       style={{
         left: `${anchor.leftPct}%`,
         top: `${anchor.topPct}%`,
@@ -83,15 +118,15 @@ export const RoomPetSprite = memo(function RoomPetSprite({
       <motion.div
         animate={motionAnimate}
         transition={{
-          duration: isPlaying ? 0.6 : isWalking ? 3.8 : 3.4,
-          repeat: isPlaying ? 1 : Infinity,
+          duration: isPlaying ? 0.72 : isWalking ? 4.2 : isStretching ? 2.4 : 3.4,
+          repeat: isPlaying ? 2 : Infinity,
           ease: 'easeInOut',
         }}
         className="wallpaper-anim relative"
       >
         <img
           src={spriteSrc}
-          alt={`${name} the study cat`}
+          alt={`${name} the ${speciesMeta.label.toLowerCase()}`}
           loading="lazy"
           decoding="async"
           draggable={false}
@@ -107,19 +142,69 @@ export const RoomPetSprite = memo(function RoomPetSprite({
           className={cn(
             'block w-full h-auto rounded-xl transition-all',
             'group-focus-visible:ring-2 group-focus-visible:ring-[#FFF9FC]',
-            highlightInteractive && 'ring-1 ring-[#FFE2A6]/50'
+            highlightInteractive && 'drop-shadow-[0_0_12px_rgba(255,226,166,0.42)]'
           )}
         />
+
+        {/* Delicate Layered Pet Accessory */}
+        {accessory === 'pet-acc-tiny-beret' && !isSleeping && (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 80 34"
+            className="pointer-events-none absolute left-1/2 -top-[4%] -translate-x-1/2 w-[48%] drop-shadow-sm"
+          >
+            <ellipse cx="40" cy="20" rx="28" ry="11" fill="#D8A2FF" stroke="#2D1B4E" strokeWidth="2.2" />
+            <path d="M40 9 Q44 3 47 7" stroke="#2D1B4E" strokeWidth="2.2" strokeLinecap="round" fill="none" />
+          </svg>
+        )}
+
+        {accessory === 'pet-acc-star-ribbon' && !isSleeping && (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 60 30"
+            className="pointer-events-none absolute left-[46%] top-[43%] -translate-x-1/2 w-[32%]"
+          >
+            <polygon points="10,8 28,15 10,22" fill="#762BEE" stroke="#2D1B4E" strokeWidth="1.8" />
+            <polygon points="48,8 30,15 48,22" fill="#762BEE" stroke="#2D1B4E" strokeWidth="1.8" />
+            <circle cx="29" cy="15" r="5.2" fill="#FFD166" stroke="#2D1B4E" strokeWidth="1.6" />
+          </svg>
+        )}
+
+        {accessory === 'pet-acc-lavender-bandana' && !isSleeping && (
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 70 34"
+            className="pointer-events-none absolute left-[47%] top-[42%] -translate-x-1/2 w-[40%]"
+          >
+            <path
+              d="M8 6 Q35 16 62 6 L36 31 Z"
+              fill="#762BEE"
+              stroke="#E8D9FF"
+              strokeWidth="2"
+              strokeLinejoin="round"
+            />
+          </svg>
+        )}
+
+        {/* Calm Sleeping Zzz Indicator */}
+        {isSleeping && (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-2 right-0 text-[11px] font-bold text-[#E8D9FF] drop-shadow-md animate-pulse"
+          >
+            z z
+          </span>
+        )}
       </motion.div>
 
       <span
         className={cn(
           'pointer-events-none absolute left-1/2 -top-7 -translate-x-1/2 whitespace-nowrap',
-          'rounded-full bg-[#160D30]/82 border border-[#E8D9FF]/25 px-2.5 py-0.5 text-[11px] font-semibold text-[#FFF9FC] backdrop-blur-md shadow-md',
+          'rounded-full bg-[#160D30]/85 border border-[#E8D9FF]/25 px-2.5 py-0.5 text-[11px] font-semibold text-[#FFF9FC] backdrop-blur-md shadow-md',
           'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity'
         )}
       >
-        {name} · {isSleeping ? 'Napping' : isPlaying ? 'Playful' : isWalking ? 'Strolling' : 'Purring'}
+        {name} · {speciesMeta.label} · {ACTIVITY_LABELS[activity]}
       </span>
     </button>
   );

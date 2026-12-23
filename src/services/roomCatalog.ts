@@ -2,11 +2,16 @@ import type {
   CompanionOutfitId,
   CompanionProgression,
   PlacedRoomItem,
+  RoomConfiguration,
   RoomItemCategory,
   RoomLightingMode,
   VirtualPetPreferences,
 } from '../types';
 import { createEmptySkillXpMap } from './progressionEngine';
+import {
+  DEFAULT_CHARACTER_APPEARANCE,
+  WARDROBE_OUTFITS,
+} from './shopCatalog';
 
 export interface RoomCatalogItem {
   id: string;
@@ -30,6 +35,15 @@ export interface CompanionOutfitDef {
 }
 
 export const COMPANION_OUTFIT_CATALOG: CompanionOutfitDef[] = [
+  ...WARDROBE_OUTFITS.map((w) => ({
+    id: w.id,
+    name: w.name,
+    primaryHex: w.primaryHex,
+    secondaryHex: w.secondaryHex,
+    trimHex: w.trimHex,
+    unlockLevel: 1,
+    unlockHint: w.unlockPriceCoins === 0 ? 'Starter outfit' : `Bloom Shop (${w.unlockPriceCoins} coins)`,
+  })),
   {
     id: 'lavender-hoodie',
     name: 'Oversized Violet Hoodie',
@@ -41,28 +55,28 @@ export const COMPANION_OUTFIT_CATALOG: CompanionOutfitDef[] = [
   },
   {
     id: 'starlight-cardigan',
-    name: 'Starlight Study Cardigan',
-    primaryHex: '#3A2376',
-    secondaryHex: '#211441',
-    trimHex: '#FF9A7B',
+    name: 'Coral Study Cardigan',
+    primaryHex: '#FF686B',
+    secondaryHex: '#6F347E',
+    trimHex: '#FFF1E6',
     unlockLevel: 2,
-    unlockHint: 'Reaches Level 2',
+    unlockHint: 'Reaches Level 2 or Shop (60 coins)',
   },
   {
     id: 'neon-cyber-jacket',
-    name: 'Tokyo Neon Track Jacket',
-    primaryHex: '#561BC9',
-    secondaryHex: '#1D113D',
-    trimHex: '#FF686B',
+    name: 'Casual College Outfit',
+    primaryHex: '#4C338A',
+    secondaryHex: '#2C1B59',
+    trimHex: '#F7E7CE',
     unlockLevel: 4,
     unlockHint: 'Reaches Level 4',
   },
   {
     id: 'winter-hearth-scarf',
-    name: 'Fireside Knit & Scarf',
-    primaryHex: '#6830B8',
-    secondaryHex: '#3C1B73',
-    trimHex: '#FFE4CA',
+    name: 'Winter Sweater',
+    primaryHex: '#ECE2FA',
+    secondaryHex: '#9D77D8',
+    trimHex: '#FF8E88',
     unlockLevel: 6,
     unlockHint: 'Reaches Level 6',
   },
@@ -206,9 +220,17 @@ export const DEFAULT_ROOM_LAYOUT: PlacedRoomItem[] = [
 
 export const DEFAULT_PET_PREFERENCES: VirtualPetPreferences = {
   enabled: true,
+  species: 'cat',
   name: 'Mochi',
   coat: 'lavender',
+  accessory: 'pet-acc-coral-bell',
   collarColor: '#FF686B',
+};
+
+export const DEFAULT_ROOM_CONFIG: RoomConfiguration = {
+  items: [],
+  activeThemeId: 'default',
+  updatedAt: null,
 };
 
 export function createDefaultCompanionProgression(): CompanionProgression {
@@ -216,12 +238,27 @@ export function createDefaultCompanionProgression(): CompanionProgression {
   return {
     totalXp: 0,
     level: 1,
-    currentOutfitId: 'lavender-hoodie',
+    currentOutfitId: 'purple-oversized-hoodie',
     currentActivity: 'idle',
-    unlockedItemIds: [...starterIds, 'lavender-hoodie'],
+    appearance: {
+      ...DEFAULT_CHARACTER_APPEARANCE,
+      accessoryIds: [...DEFAULT_CHARACTER_APPEARANCE.accessoryIds],
+    },
+    unlockedItemIds: [
+      ...starterIds,
+      'purple-oversized-hoodie',
+      'lavender-hoodie',
+      'short-bob',
+      'hairpins',
+      'pet-acc-coral-bell',
+    ],
     unlockedAchievementKeys: [],
     skillXp: createEmptySkillXpMap(),
     roomLayout: [...DEFAULT_ROOM_LAYOUT],
+    roomConfig: {
+      ...DEFAULT_ROOM_CONFIG,
+      items: [],
+    },
     roomLighting: 'auto' as RoomLightingMode,
     pet: { ...DEFAULT_PET_PREFERENCES },
   };

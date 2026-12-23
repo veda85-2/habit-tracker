@@ -20,14 +20,18 @@ import {
   updateHabitEntity,
 } from '../services/habitService';
 import {
+  awardCoinsRpc,
   awardXpRpc,
   deleteAllJourneyAndRoomRows,
   deleteGoalRow,
   fetchJourneyAndRoomData,
   insertGameScoreRow,
+  purchaseShopItemRpc,
+  revokeCoinsRpc,
   revokeXpRpc,
   saveCompanionRoomVisualsRow,
   syncCompanionUnlocksRpc,
+  toggleEquipInventoryItemRpc,
   toggleGoalMilestoneRow,
   updateGoalProgressAndStatusRow,
   upsertGoalWithMilestonesRow,
@@ -35,13 +39,22 @@ import {
 } from '../services/journeyRepository';
 import { createOrUpdateJournalEntry, type JournalDraft } from '../services/journalService';
 import {
+  applyCoinLedgerReward,
   applyXpLedgerEvent,
+  createEmptyWallet,
   mapCategoryToSkillDomain,
+  purchaseShopItemLocal,
   recomputeXpTotalsFromLedger,
+  revokeCoinLedgerReward,
   revokeXpLedgerEvent,
 } from '../services/progressionEngine';
 import { isTimeInQuietHours, showBrowserNotification } from '../services/pushService';
 import { createDefaultCompanionProgression } from '../services/roomCatalog';
+import {
+  createStarterInventoryItems,
+  DEFAULT_SHOP_CATALOG,
+  normalizeOutfitId,
+} from '../services/shopCatalog';
 import {
   clearLocalSecurityPreferences,
   DEFAULT_SECURITY_PREFERENCES,
@@ -83,6 +96,8 @@ import type {
   ActiveReminderAlert,
   CalendarEvent,
   CalendarEventDraft,
+  CharacterAppearance,
+  CoinTransaction,
   CompanionOutfitId,
   CompanionProgression,
   CompanionSettings,
@@ -101,12 +116,16 @@ import type {
   MoodType,
   PlacedRoomItem,
   ProfileLoadStatus,
+  RoomConfiguration,
   RoomLightingMode,
   SecurityPreferences,
+  ShopCatalogItem,
   SkillDomain,
   ThemeId,
   ToastMessage,
+  UserInventoryItem,
   UserProfile,
+  UserWallet,
   VirtualPetPreferences,
   WallpaperPreferences,
   Weekday,
@@ -146,6 +165,10 @@ interface AppContextValue {
   xpEvents: XpEvent[];
   companionProgression: CompanionProgression;
   gameScores: GameScoreRecord[];
+  wallet: UserWallet;
+  coinTransactions: CoinTransaction[];
+  inventory: UserInventoryItem[];
+  shopCatalog: ShopCatalogItem[];
   activeBreak: ActiveBreakState | null;
   profileStatus: ProfileLoadStatus;
   loadedUserId: string | null;
@@ -184,10 +207,16 @@ interface AppContextValue {
   toggleGoalMilestone: (goalId: string, milestoneId: string) => Promise<void>;
   deleteGoal: (id: string) => Promise<void>;
   saveRoomLayout: (layout: PlacedRoomItem[]) => Promise<void>;
+  saveRoomConfiguration: (config: RoomConfiguration) => Promise<void>;
   setRoomLighting: (lighting: RoomLightingMode) => Promise<void>;
   setCompanionOutfit: (outfitId: CompanionOutfitId) => Promise<void>;
+  saveCharacterAppearance: (appearance: CharacterAppearance) => Promise<void>;
   setCompanionActivity: (activity: CompanionState) => Promise<void>;
   updateVirtualPet: (patch: Partial<VirtualPetPreferences>) => Promise<void>;
+  purchaseShopItem: (
+    itemId: string
+  ) => Promise<{ ok: boolean; errorCode?: string; message?: string }>;
+  toggleInventoryEquip: (itemId: string, equipped: boolean) => Promise<void>;
   recordBreakGameScore: (score: Omit<GameScoreRecord, 'id'>) => Promise<void>;
   startPomodoroBreak: (
     minutes: number,
@@ -306,6 +335,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [gameScores, setGameScores] = useState<GameScoreRecord[]>(() =>
     initialSeed ? initialSeed.gameScores : []
   );
+  const [wallet, setWallet] = useState<UserWallet>(() =>
+    initialSeed ? initialSeed.wallet : createEmptyWallet()
+  );
+  const walletRef = useRef<UserWallet>(wallet);
+  useEffect(() => {
+    walletRef.current = wallet;
+  }, [wallet]);
+
+  const [coinTransactions, setCoinTransactions] = useState<CoinTransaction[]>(() =>
+    initialSeed ? initialSeed.coinTransactions : []
+  );
+  const coinTransactionsRef = useRef<CoinTransaction[]>(coinTransactions);
+  useEffect(() => {
+    coinTransactionsRef.current = coinTransactions;
+  }, [coinTransactions]);
+
+  const [inventory, setInventory] = useState<UserInventoryItem[]>(() =>
+    initialSeed ? initialSeed.inventory : createStarterInventoryItems()
+  );
+  const inventoryRef = useRef<UserInventoryItem[]>(inventory);
+  useEffect(() => {
+    inventoryRef.current = inventory;
+  }, [inventory]);
+
+  const [shopCatalog, setShopCatalog] = useState<ShopCatalogItem[]>(() =>
+    initialSeed ? initialSeed.shopCatalog : DEFAULT_SHOP_CATALOG
+  );
   const [activeBreak, setActiveBreak] = useState<ActiveBreakState | null>(null);
 
   const [profileStatus, setProfileStatus] = useState<ProfileLoadStatus>(() =>
@@ -315,6 +371,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState<number>(0);
   const extensionTablesAvailableRef = useRef<boolean>(false);
+  const economyTablesAvailableRef = useRef<boolean>(false);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
@@ -384,6 +441,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setXpEvents([]);
     setCompanionProgression(createDefaultCompanionProgression());
     setGameScores([]);
+    const emptyW = createEmptyWallet();
+    walletRef.current = emptyW;
+    setWallet(emptyW);
+    coinTransactionsRef.current = [];
+    setCoinTransactions([]);
+    const starterInv = createStarterInventoryItems();
+    inventoryRef.current = starterInv;
+    setInventory(starterInv);
+    setShopCatalog(DEFAULT_SHOP_CATALOG);
     setActiveBreak(null);
     setActiveReminderAlert(null);
     setSecurity({ ...DEFAULT_SECURITY_PREFERENCES });
@@ -477,6 +543,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
         const storedSecurity = loadLocalSecurityPreferences(currentUserId);
         extensionTablesAvailableRef.current = extData.tablesAvailable;
+        economyTablesAvailableRef.current = extData.economyTablesAvailable;
 
         profileRef.current = hydratedProfile;
         setProfile(hydratedProfile);
@@ -489,6 +556,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setXpEvents(extData.xpEvents);
         setCompanionProgression(extData.companionProgression);
         setGameScores(extData.gameScores);
+        walletRef.current = extData.wallet;
+        setWallet(extData.wallet);
+        coinTransactionsRef.current = extData.coinTransactions;
+        setCoinTransactions(extData.coinTransactions);
+        inventoryRef.current = extData.inventory;
+        setInventory(extData.inventory);
+        setShopCatalog(extData.shopCatalog);
         setSecurity(storedSecurity);
         setIsAppLocked(Boolean(storedSecurity.appPinHash));
         setIsJournalUnlocked(!Boolean(storedSecurity.journalPinHash));
@@ -525,15 +599,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     exitSession,
   ]);
 
-  // Persist local extension fallback cache cleanly when authenticated without extended SQL tables
+  // Persist local extension & economy fallback cache cleanly when authenticated before SQL migrations are applied
   useEffect(() => {
     if (!supabaseConfigured || !currentUserId || profileStatus !== 'ready') return;
-    if (!extensionTablesAvailableRef.current) {
+    if (!extensionTablesAvailableRef.current || !economyTablesAvailableRef.current) {
       writeLocalExtensionCache(currentUserId, {
         goals,
         xpEvents,
         companionProgression,
         gameScores,
+        wallet,
+        coinTransactions,
+        inventory,
       });
     }
   }, [
@@ -544,6 +621,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     xpEvents,
     companionProgression,
     gameScores,
+    wallet,
+    coinTransactions,
+    inventory,
   ]);
 
   // Re-evaluate achievement unlocks cleanly whenever real activity counts or level changes
@@ -809,6 +889,41 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (didAward && delta > 0) {
         triggerCompanionBurst('celebrating');
       }
+
+      // Mirror Bloom Coin rewards strictly separately from XP (never derived from totalXp)
+      const coinRes = applyCoinLedgerReward(
+        walletRef.current,
+        coinTransactionsRef.current,
+        sourceType,
+        sourceKey,
+        `${sourceType.replace('_', ' ')}`
+      );
+      if (coinRes.awardedNow || coinRes.nextTransactions !== coinTransactionsRef.current) {
+        walletRef.current = coinRes.nextWallet;
+        coinTransactionsRef.current = coinRes.nextTransactions;
+        setWallet(coinRes.nextWallet);
+        setCoinTransactions(coinRes.nextTransactions);
+      }
+
+      if (supabaseConfigured && client && user && economyTablesAvailableRef.current) {
+        try {
+          const cRpc = await awardCoinsRpc(client, sourceType, sourceKey, sourceType);
+          if (cRpc) {
+            setWallet((prev) => {
+              const next = {
+                ...prev,
+                coinBalance: cRpc.coinBalance,
+                lifetimeEarned: cRpc.lifetimeEarned,
+                updatedAt: new Date().toISOString(),
+              };
+              walletRef.current = next;
+              return next;
+            });
+          }
+        } catch {
+          // Keep UI resilient if coin activity verification lags briefly
+        }
+      }
     },
     [supabaseConfigured, user, triggerCompanionBurst]
   );
@@ -829,6 +944,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
         return res.nextEvents;
       });
 
+      const coinRevoke = revokeCoinLedgerReward(
+        walletRef.current,
+        coinTransactionsRef.current,
+        sourceType,
+        sourceKey
+      );
+      if (coinRevoke.revokedNow) {
+        walletRef.current = coinRevoke.nextWallet;
+        coinTransactionsRef.current = coinRevoke.nextTransactions;
+        setWallet(coinRevoke.nextWallet);
+        setCoinTransactions(coinRevoke.nextTransactions);
+      }
+
       const client = getSupabaseClient();
       if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
         const rpcRes = await revokeXpRpc(client, sourceType, sourceKey);
@@ -838,6 +966,26 @@ export function AppProvider({ children }: { children: ReactNode }) {
             totalXp: rpcRes.totalXp,
             level: rpcRes.level,
           }));
+        }
+      }
+
+      if (supabaseConfigured && client && user && economyTablesAvailableRef.current) {
+        try {
+          const cRpc = await revokeCoinsRpc(client, sourceType, sourceKey);
+          if (cRpc) {
+            setWallet((prev) => {
+              const next = {
+                ...prev,
+                coinBalance: cRpc.coinBalance,
+                lifetimeEarned: cRpc.lifetimeEarned,
+                updatedAt: new Date().toISOString(),
+              };
+              walletRef.current = next;
+              return next;
+            });
+          }
+        } catch {
+          // Non-fatal fallback
         }
       }
     },
@@ -959,6 +1107,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           setGoals(freshSeed.goals);
           setXpEvents(freshSeed.xpEvents);
           setCompanionProgression(freshSeed.companionProgression);
+          walletRef.current = freshSeed.wallet;
+          setWallet(freshSeed.wallet);
+          coinTransactionsRef.current = freshSeed.coinTransactions;
+          setCoinTransactions(freshSeed.coinTransactions);
+          inventoryRef.current = freshSeed.inventory;
+          setInventory(freshSeed.inventory);
         } else {
           setHabits(createdHabits);
           setCompletions([]);
@@ -967,6 +1121,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
           setGoals([]);
           setXpEvents([]);
           setCompanionProgression(createDefaultCompanionProgression());
+          const cleanWallet = createEmptyWallet();
+          walletRef.current = cleanWallet;
+          setWallet(cleanWallet);
+          coinTransactionsRef.current = [];
+          setCoinTransactions([]);
+          const cleanInv = createStarterInventoryItems();
+          inventoryRef.current = cleanInv;
+          setInventory(cleanInv);
         }
 
         const nextDemoProfile: UserProfile = {
@@ -1866,6 +2028,30 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [supabaseConfigured, user, handleSupabaseFailure, showToast]
   );
 
+  const saveRoomConfiguration = useCallback(
+    async (roomConfig: RoomConfiguration) => {
+      setCompanionProgression((cp) => ({
+        ...cp,
+        roomConfig,
+        roomLayout: roomConfig.items,
+      }));
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
+        try {
+          await saveCompanionRoomVisualsRow(client, user.id, {
+            roomLayout: roomConfig.items,
+            ...(economyTablesAvailableRef.current ? { roomConfig } : {}),
+          });
+        } catch (err) {
+          handleSupabaseFailure(err, 'Could not save room layout.');
+          return;
+        }
+      }
+      showToast({ title: 'Study room layout saved', variant: 'sage' });
+    },
+    [supabaseConfigured, user, handleSupabaseFailure, showToast]
+  );
+
   const setRoomLighting = useCallback(
     async (roomLighting: RoomLightingMode) => {
       setCompanionProgression((cp) => ({ ...cp, roomLighting }));
@@ -1883,17 +2069,66 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const setCompanionOutfit = useCallback(
     async (outfitId: CompanionOutfitId) => {
-      setCompanionProgression((cp) => ({ ...cp, currentOutfitId: outfitId }));
+      const canonical = normalizeOutfitId(outfitId);
+      setCompanionProgression((cp) => ({
+        ...cp,
+        currentOutfitId: canonical,
+        appearance: {
+          ...cp.appearance,
+          outfitId: canonical,
+        },
+      }));
       const client = getSupabaseClient();
       if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
         try {
-          await saveCompanionRoomVisualsRow(client, user.id, { currentOutfitId: outfitId });
+          await saveCompanionRoomVisualsRow(client, user.id, {
+            currentOutfitId: canonical,
+          });
         } catch (err) {
           handleSupabaseFailure(err, 'Could not equip outfit.');
         }
       }
     },
     [supabaseConfigured, user, handleSupabaseFailure]
+  );
+
+  const saveCharacterAppearance = useCallback(
+    async (appearance: CharacterAppearance) => {
+      const canonicalOutfit = normalizeOutfitId(appearance.outfitId);
+      const nextAppearance: CharacterAppearance = {
+        ...appearance,
+        outfitId: canonicalOutfit,
+      };
+      setCompanionProgression((cp) => ({
+        ...cp,
+        currentOutfitId: canonicalOutfit,
+        appearance: nextAppearance,
+      }));
+      await updateCompanionSettings({
+        personality: nextAppearance.personality,
+        outfitId: canonicalOutfit,
+        hairstyleId: nextAppearance.hairstyleId,
+        accessoryIds: nextAppearance.accessoryIds,
+      });
+
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user && extensionTablesAvailableRef.current) {
+        try {
+          await saveCompanionRoomVisualsRow(client, user.id, {
+            currentOutfitId: canonicalOutfit,
+            ...(economyTablesAvailableRef.current ? { appearance: nextAppearance } : {}),
+          });
+        } catch (err) {
+          handleSupabaseFailure(err, 'Could not save wardrobe appearance.');
+          return;
+        }
+      }
+      showToast({
+        title: `${profileRef.current.companionName}'s look saved`,
+        variant: 'sage',
+      });
+    },
+    [updateCompanionSettings, supabaseConfigured, user, handleSupabaseFailure, showToast]
   );
 
   const setCompanionActivity = useCallback(
@@ -1928,6 +2163,105 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
     },
     [supabaseConfigured, user, handleSupabaseFailure]
+  );
+
+  const toggleInventoryEquip = useCallback(
+    async (itemId: string, equipped: boolean) => {
+      const nextInv = inventoryRef.current.map((entry) =>
+        entry.itemId === itemId ? { ...entry, equipped } : entry
+      );
+      inventoryRef.current = nextInv;
+      setInventory(nextInv);
+
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user && economyTablesAvailableRef.current) {
+        try {
+          await toggleEquipInventoryItemRpc(client, itemId, equipped);
+        } catch (err) {
+          handleSupabaseFailure(err, 'Could not update equipped item.');
+        }
+      }
+    },
+    [supabaseConfigured, user, handleSupabaseFailure]
+  );
+
+  const purchaseShopItem = useCallback(
+    async (
+      itemId: string
+    ): Promise<{ ok: boolean; errorCode?: string; message?: string }> => {
+      const item = shopCatalog.find((c) => c.id === itemId);
+      if (!item) {
+        return { ok: false, errorCode: 'ITEM_NOT_FOUND', message: 'Item not found.' };
+      }
+
+      const client = getSupabaseClient();
+      if (supabaseConfigured && client && user && economyTablesAvailableRef.current) {
+        try {
+          const res = await purchaseShopItemRpc(client, itemId);
+          if (!res) {
+            return { ok: false, errorCode: 'RPC_UNAVAILABLE', message: 'Shop tables unavailable.' };
+          }
+          if (!res.success) {
+            const msg =
+              res.errorCode === 'ALREADY_OWNED'
+                ? 'You already own this item.'
+                : res.errorCode === 'INSUFFICIENT_COINS'
+                  ? `You need ${item.priceCoins} Bloom Coins (${res.coinBalance} available).`
+                  : 'Purchase could not be completed.';
+            return { ok: false, errorCode: res.errorCode ?? 'FAILED', message: msg };
+          }
+
+          // Re-sync wallet, transactions & inventory from authoritative server state
+          const fresh = await fetchJourneyAndRoomData(client, user.id);
+          walletRef.current = fresh.wallet;
+          setWallet(fresh.wallet);
+          coinTransactionsRef.current = fresh.coinTransactions;
+          setCoinTransactions(fresh.coinTransactions);
+          inventoryRef.current = fresh.inventory;
+          setInventory(fresh.inventory);
+          showToast({
+            title: `Purchased ${item.name}!`,
+            description: `-${item.priceCoins} Bloom Coins`,
+            variant: 'sage',
+          });
+          return { ok: true };
+        } catch (err) {
+          handleSupabaseFailure(err, 'Could not complete shop purchase.');
+          return { ok: false, errorCode: 'SERVER_ERROR', message: 'Purchase failed.' };
+        }
+      }
+
+      const localRes = purchaseShopItemLocal(
+        walletRef.current,
+        coinTransactionsRef.current,
+        inventoryRef.current,
+        item
+      );
+      if (!localRes.ok) {
+        return {
+          ok: false,
+          errorCode: localRes.errorCode,
+          message:
+            localRes.errorCode === 'ALREADY_OWNED'
+              ? 'You already own this item.'
+              : `Need ${item.priceCoins} Bloom Coins (${walletRef.current.coinBalance} available).`,
+        };
+      }
+
+      walletRef.current = localRes.nextWallet;
+      setWallet(localRes.nextWallet);
+      coinTransactionsRef.current = localRes.nextTransactions;
+      setCoinTransactions(localRes.nextTransactions);
+      inventoryRef.current = localRes.nextInventory;
+      setInventory(localRes.nextInventory);
+      showToast({
+        title: `Purchased ${item.name}!`,
+        description: `-${item.priceCoins} Bloom Coins`,
+        variant: 'sage',
+      });
+      return { ok: true };
+    },
+    [shopCatalog, supabaseConfigured, user, showToast, handleSupabaseFailure]
   );
 
   const recordBreakGameScore = useCallback(
@@ -2004,6 +2338,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setXpEvents(fresh.xpEvents);
     setCompanionProgression(fresh.companionProgression);
     setGameScores([]);
+    walletRef.current = fresh.wallet;
+    setWallet(fresh.wallet);
+    coinTransactionsRef.current = fresh.coinTransactions;
+    setCoinTransactions(fresh.coinTransactions);
+    inventoryRef.current = fresh.inventory;
+    setInventory(fresh.inventory);
     setFocusSessions([]);
     showToast({
       title: 'Demo workspace restored',
@@ -2238,6 +2578,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       xpEvents,
       companionProgression,
       gameScores,
+      wallet,
+      coinTransactions,
+      inventory,
+      shopCatalog,
       activeBreak,
       profileStatus,
       loadedUserId,
@@ -2276,10 +2620,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toggleGoalMilestone,
       deleteGoal,
       saveRoomLayout,
+      saveRoomConfiguration,
       setRoomLighting,
       setCompanionOutfit,
+      saveCharacterAppearance,
       setCompanionActivity,
       updateVirtualPet,
+      purchaseShopItem,
+      toggleInventoryEquip,
       recordBreakGameScore,
       startPomodoroBreak,
       extendPomodoroBreak,
@@ -2319,6 +2667,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       xpEvents,
       companionProgression,
       gameScores,
+      wallet,
+      coinTransactions,
+      inventory,
+      shopCatalog,
       activeBreak,
       profileStatus,
       loadedUserId,
@@ -2356,10 +2708,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toggleGoalMilestone,
       deleteGoal,
       saveRoomLayout,
+      saveRoomConfiguration,
       setRoomLighting,
       setCompanionOutfit,
+      saveCharacterAppearance,
       setCompanionActivity,
       updateVirtualPet,
+      purchaseShopItem,
+      toggleInventoryEquip,
       recordBreakGameScore,
       startPomodoroBreak,
       extendPomodoroBreak,
