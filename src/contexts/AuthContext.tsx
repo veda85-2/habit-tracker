@@ -49,6 +49,14 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+import {
+  formatOAuthErrorMessage,
+  parseOAuthCallbackParams,
+  stripAuthParamsFromUrl,
+} from '../utils/authCallback';
+
+const inFlightCodeExchanges = new Map<string, Promise<AuthActionResult>>();
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [mode, setMode] = useState<AppMode>('unauthenticated');
   const [session, setSession] = useState<Session | null>(null);
@@ -65,37 +73,98 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     let active = true;
-
-    void client.auth.getSession().then(({ data, error }) => {
-      if (!active) return;
-      if (error) {
-        setSession(null);
-        setMode('unauthenticated');
-        setSessionExpiredNotice('Your previous session could not be restored. Please sign in again.');
-        setIsLoading(false);
-        return;
-      }
-
-      setSession(data.session ?? null);
-      setMode(data.session ? 'authenticated' : 'unauthenticated');
-      setIsLoading(false);
-    });
+    const initialCallback =
+      typeof window !== 'undefined'
+        ? parseOAuthCallbackParams(window.location.href)
+        : parseOAuthCallbackParams('');
 
     const { data: subscription } = client.auth.onAuthStateChange((event, nextSession) => {
       if (!active) return;
-      setSession(nextSession ?? null);
 
       if (event === 'PASSWORD_RECOVERY') {
         setIsPasswordRecovery(true);
       }
 
       if (nextSession) {
+        setSession(nextSession);
         setMode('authenticated');
         setSessionExpiredNotice(null);
-      } else {
+        setIsLoading(false);
+      } else if (event === 'SIGNED_OUT') {
+        setSession(null);
         setMode('unauthenticated');
         setIsPasswordRecovery(false);
+        setIsLoading(false);
       }
+    });
+
+    void client.auth.getSession().then(async ({ data, error }) => {
+      if (!active) return;
+      if (error) {
+        setSession(null);
+        setMode('unauthenticated');
+        if (initialCallback.error || initialCallback.errorDescription) {
+          setSessionExpiredNotice(formatOAuthErrorMessage(initialCallback));
+          stripAuthParamsFromUrl();
+        } else {
+          setSessionExpiredNotice(
+            'Your previous session could not be restored. Please sign in again.'
+          );
+        }
+        setIsLoading(false);
+        return;
+      }
+
+      let resolvedSession = data.session ?? null;
+
+      // Fallback PKCE exchange if a callback code reached any route before session establishment
+      if (!resolvedSession && initialCallback.code) {
+        const trimmedCode = initialCallback.code.trim();
+        if (trimmedCode) {
+          const pending =
+            inFlightCodeExchanges.get(trimmedCode) ??
+            (async () => {
+              const { data: exData, error: exErr } =
+                await client.auth.exchangeCodeForSession(trimmedCode);
+              if (exErr) {
+                const retry = await client.auth.getSession();
+                return {
+                  ok: Boolean(retry.data.session),
+                  message: exErr.message,
+                };
+              }
+              return {
+                ok: Boolean(exData.session),
+                message: 'Authentication verified successfully.',
+              };
+            })();
+          inFlightCodeExchanges.set(trimmedCode, pending);
+          try {
+            await pending;
+            const after = await client.auth.getSession();
+            resolvedSession = after.data.session ?? null;
+          } finally {
+            inFlightCodeExchanges.delete(trimmedCode);
+          }
+        }
+      }
+
+      if (!active) return;
+      setSession(resolvedSession);
+      if (resolvedSession) {
+        setMode('authenticated');
+        setSessionExpiredNotice(null);
+        if (initialCallback.hasOAuthPayload && initialCallback.type !== 'recovery') {
+          stripAuthParamsFromUrl();
+        }
+      } else {
+        setMode('unauthenticated');
+        if (initialCallback.error || initialCallback.errorDescription) {
+          setSessionExpiredNotice(formatOAuthErrorMessage(initialCallback));
+          stripAuthParamsFromUrl();
+        }
+      }
+      setIsLoading(false);
     });
 
     return () => {
@@ -249,7 +318,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const { error } = await client.auth.signInWithOAuth({
       provider: 'google',
-      options: { redirectTo: `${window.location.origin}/dashboard` },
+      options: { redirectTo: `${window.location.origin}/auth/callback` },
     });
 
     if (error) {
@@ -333,15 +402,55 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!client) {
       return { ok: false, requiresBackend: true, message: 'Supabase not configured.' };
     }
-    const { data, error } = await client.auth.exchangeCodeForSession(code);
-    if (error) {
-      return { ok: false, message: error.message };
+
+    const trimmedCode = code.trim();
+    if (!trimmedCode) {
+      return { ok: false, message: 'Missing authorization code.' };
     }
-    setSession(data.session ?? null);
-    if (data.session) {
-      setMode('authenticated');
+
+    const existingPromise = inFlightCodeExchanges.get(trimmedCode);
+    if (existingPromise) {
+      return existingPromise;
     }
-    return { ok: true, message: 'Email verified successfully.' };
+
+    const runExchange = (async (): Promise<AuthActionResult> => {
+      try {
+        // detectSessionInUrl may have already exchanged the PKCE code during client initialization.
+        const current = await client.auth.getSession();
+        if (current.data.session) {
+          setSession(current.data.session);
+          setMode('authenticated');
+          setSessionExpiredNotice(null);
+          setIsLoading(false);
+          return { ok: true, message: 'Signed in successfully.' };
+        }
+
+        const { data, error } = await client.auth.exchangeCodeForSession(trimmedCode);
+        if (error) {
+          const afterErr = await client.auth.getSession();
+          if (afterErr.data.session) {
+            setSession(afterErr.data.session);
+            setMode('authenticated');
+            setSessionExpiredNotice(null);
+            setIsLoading(false);
+            return { ok: true, message: 'Signed in successfully.' };
+          }
+          return { ok: false, message: error.message };
+        }
+        setSession(data.session ?? null);
+        if (data.session) {
+          setMode('authenticated');
+          setSessionExpiredNotice(null);
+        }
+        setIsLoading(false);
+        return { ok: true, message: 'Authentication verified successfully.' };
+      } finally {
+        inFlightCodeExchanges.delete(trimmedCode);
+      }
+    })();
+
+    inFlightCodeExchanges.set(trimmedCode, runExchange);
+    return runExchange;
   }, []);
 
   const authStatus: AuthStatus = !isSupabaseConfigured

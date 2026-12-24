@@ -1,6 +1,9 @@
 import type { PostgrestError, SupabaseClient, User } from '@supabase/supabase-js';
 import type { JournalDraft } from './journalService';
+import { dedupeHabitsById } from './habitService';
 import { DEFAULT_WALLPAPER_PREFERENCES } from './wallpaperCatalog';
+import { getTodayKey } from '../utils/date';
+import { normalizeHabitTitle } from '../utils/scheduling';
 import {
   createEmptyUserProfile,
   DEFAULT_COMPANION_SETTINGS,
@@ -25,6 +28,9 @@ import type {
   JournalEntry,
   MoodType,
   NotificationPreferences,
+  ProfileGender,
+  ProgressiveRoomStage,
+  ProgressiveRoomTheme,
   ReminderPersonality,
   ThemeId,
   TimeOfDay,
@@ -41,6 +47,10 @@ interface ProfileRow {
   personal_goals: unknown;
   focus_categories: unknown;
   onboarding_completed: boolean;
+  profile_gender?: ProfileGender | null;
+  room_theme?: ProgressiveRoomTheme | null;
+  room_unlocked_stage?: number | null;
+  room_successful_days?: number | null;
 }
 
 interface PreferencesRow {
@@ -59,6 +69,7 @@ interface PreferencesRow {
 interface HabitRow {
   id: string;
   user_id: string;
+  client_key?: string | null;
   title: string;
   description: string | null;
   category: HabitCategory;
@@ -154,19 +165,24 @@ export function isAuthError(error: PostgrestError | Error | null | undefined): b
 function isMissingSchemaObjectError(error: PostgrestError | null | undefined): boolean {
   if (!error) return false;
   const code = String(error.code ?? '');
-  const msg = (error.message ?? '').toLowerCase();
+  const msg = `${error.message ?? ''} ${error.details ?? ''} ${error.hint ?? ''}`.toLowerCase();
   return (
     code === '42703' ||
     code === '42P01' ||
+    code === '42P10' ||
     code === 'PGRST204' ||
     code === 'PGRST205' ||
     code === '23514' ||
     msg.includes('column') ||
     msg.includes('relation') ||
     msg.includes('schema cache') ||
+    msg.includes('on conflict') ||
+    msg.includes('client_key') ||
     msg.includes('check constraint')
   );
 }
+
+let habitsClientKeyColumnSupported = true;
 
 function throwIfError(error: PostgrestError | null): void {
   if (!error) return;
@@ -195,6 +211,10 @@ interface CachedExtraPrefs {
   companion?: CompanionSettings;
   theme?: ThemeId;
   habitScheduledTimes?: Record<string, string>;
+  profileGender?: ProfileGender;
+  roomTheme?: ProgressiveRoomTheme;
+  roomUnlockedStage?: ProgressiveRoomStage;
+  roomSuccessfulDays?: number;
 }
 
 function readExtraPrefCache(userId: string): CachedExtraPrefs {
@@ -245,6 +265,7 @@ function mapHabit(
 ): Habit {
   return {
     id: row.id,
+    clientKey: row.client_key ?? undefined,
     title: row.title,
     description: row.description ?? undefined,
     category: row.category,
@@ -318,6 +339,77 @@ export interface LoadedWorkspaceData {
   journalEntries: JournalEntry[];
   focusSessions: FocusSessionRecord[];
   calendarEvents: CalendarEvent[];
+  calendarEventsTableAvailable: boolean;
+}
+
+function firstNonEmptyString(...values: unknown[]): string {
+  for (const val of values) {
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  return '';
+}
+
+function formatNameFromEmail(email: string): string {
+  const local = email.split('@')[0]?.trim() ?? '';
+  if (!local) return '';
+  const token = local.split(/[._+-]/).find((part) => part.trim().length > 0) ?? '';
+  if (!token) return '';
+  return token.charAt(0).toUpperCase() + token.slice(1);
+}
+
+/**
+ * Extracts a friendly display name from Supabase/Google OAuth user metadata & identities.
+ */
+export function resolveAuthenticatedDisplayName(user: {
+  email?: string | null;
+  user_metadata?: Record<string, unknown> | null;
+  identities?: Array<{ identity_data?: Record<string, unknown> | null }> | null;
+}): string {
+  const meta = user.user_metadata ?? {};
+  const firstIdentity = user.identities?.[0]?.identity_data ?? {};
+  const raw = firstNonEmptyString(
+    meta.preferred_name,
+    meta.full_name,
+    meta.name,
+    meta.given_name,
+    firstIdentity.full_name,
+    firstIdentity.name,
+    firstIdentity.given_name
+  );
+  if (raw) return raw.slice(0, 80);
+  const email = firstNonEmptyString(user.email, meta.email, firstIdentity.email);
+  const derived = email ? formatNameFromEmail(email) : '';
+  return (derived || 'Friend').slice(0, 80);
+}
+
+/**
+ * Extracts the authenticated user's email reliably across email/password and Google OAuth.
+ */
+export function resolveAuthenticatedEmail(user: {
+  email?: string | null;
+  user_metadata?: Record<string, unknown> | null;
+  identities?: Array<{ identity_data?: Record<string, unknown> | null }> | null;
+}): string {
+  const meta = user.user_metadata ?? {};
+  const firstIdentity = user.identities?.[0]?.identity_data ?? {};
+  return firstNonEmptyString(user.email, meta.email, firstIdentity.email);
+}
+
+function computeMetaProfileFields(user: User): { metaName: string; resolvedEmail: string } {
+  return {
+    metaName: resolveAuthenticatedDisplayName(user),
+    resolvedEmail: resolveAuthenticatedEmail(user),
+  };
+}
+
+function pickInitialProfileName(storedName: string | null | undefined, metaName: string): string {
+  const trimmedStored = typeof storedName === 'string' ? storedName.trim() : '';
+  if (!trimmedStored || trimmedStored === 'Friend') {
+    return metaName || 'Friend';
+  }
+  return trimmedStored;
 }
 
 export async function fetchWorkspaceData(
@@ -377,12 +469,8 @@ export async function fetchWorkspaceData(
     throwIfError(eventsRes.error);
   }
 
-  const metaName =
-    typeof user.user_metadata?.preferred_name === 'string'
-      ? user.user_metadata.preferred_name
-      : typeof user.user_metadata?.full_name === 'string'
-        ? user.user_metadata.full_name
-        : 'Friend';
+  // Never trust unauthenticated fallback profiles; always scope to verified user
+  const { metaName, resolvedEmail } = computeMetaProfileFields(user);
 
   let profileRow = profileRes.data as ProfileRow | null;
   if (!profileRow) {
@@ -392,7 +480,7 @@ export async function fetchWorkspaceData(
         {
           id: user.id,
           preferred_name: metaName.trim().slice(0, 80) || 'Friend',
-          email: user.email ?? '',
+          email: resolvedEmail,
           onboarding_completed: false,
         },
         { onConflict: 'id' }
@@ -416,19 +504,48 @@ export async function fetchWorkspaceData(
 
   const extraCache = readExtraPrefCache(user.id);
   const baseProfile = createEmptyUserProfile(
-    profileRow.email || user.email || '',
-    profileRow.preferred_name || metaName,
+    profileRow.email?.trim() || resolvedEmail,
+    pickInitialProfileName(profileRow.preferred_name, metaName),
     Boolean(profileRow.onboarding_completed)
   );
 
   const remoteWallpaper = prefRow.wallpaper_settings ?? extraCache.wallpaper;
   const remoteCompanion = prefRow.companion_settings ?? extraCache.companion;
 
+  const rawGender = profileRow.profile_gender ?? extraCache.profileGender ?? 'unspecified';
+  const normalizedGender: ProfileGender =
+    rawGender === 'male' || rawGender === 'female' ? rawGender : 'unspecified';
+
+  const rawRoomTheme = profileRow.room_theme ?? extraCache.roomTheme;
+  const normalizedRoomTheme: ProgressiveRoomTheme =
+    rawRoomTheme === 'astronomy' || rawRoomTheme === 'floral'
+      ? rawRoomTheme
+      : normalizedGender === 'male'
+        ? 'astronomy'
+        : 'floral';
+
+  const persistedStageNum = Math.max(
+    1,
+    Math.min(
+      3,
+      Math.round(Number(profileRow.room_unlocked_stage ?? extraCache.roomUnlockedStage ?? 1)) || 1
+    )
+  ) as ProgressiveRoomStage;
+
+  const persistedSuccessDays = Math.max(
+    0,
+    Math.round(Number(profileRow.room_successful_days ?? extraCache.roomSuccessfulDays ?? 0)) || 0
+  );
+
   const profile: UserProfile = {
     ...baseProfile,
     bio: profileRow.bio ?? '',
     personalGoals: toStringArray(profileRow.personal_goals),
     focusCategories: toStringArray(profileRow.focus_categories) as HabitCategory[],
+    profileGender: normalizedGender,
+    roomTheme: normalizedRoomTheme,
+    roomUnlockedStage: persistedStageNum,
+    roomSuccessfulDays: persistedSuccessDays,
     theme: normalizeThemeId(extraCache.theme ?? prefRow.theme ?? baseProfile.theme),
     darkMode: Boolean(prefRow.dark_mode),
     companionName: prefRow.companion_name || baseProfile.companionName,
@@ -461,8 +578,10 @@ export async function fetchWorkspaceData(
     reminderByHabitId.set(r.habit_id, r);
   }
 
-  const habits = ((habitsRes.data ?? []) as HabitRow[]).map((row) =>
-    mapHabit(row, reminderByHabitId.get(row.id), extraCache.habitScheduledTimes?.[row.id])
+  const habits = dedupeHabitsById(
+    ((habitsRes.data ?? []) as HabitRow[]).map((row) =>
+      mapHabit(row, reminderByHabitId.get(row.id), extraCache.habitScheduledTimes?.[row.id])
+    )
   );
 
   const completions: HabitCompletion[] = (
@@ -476,6 +595,7 @@ export async function fetchWorkspaceData(
 
   const journalEntries = ((journalRes.data ?? []) as JournalRow[]).map(mapJournal);
   const focusSessions = ((focusRes.data ?? []) as FocusSessionRow[]).map(mapFocusSession);
+  const calendarEventsTableAvailable = !eventsRes.error;
   const calendarEvents = eventsRes.error
     ? readLocalEvents(user.id)
     : ((eventsRes.data ?? []) as CalendarEventRow[]).map(mapCalendarEvent);
@@ -487,6 +607,7 @@ export async function fetchWorkspaceData(
     journalEntries,
     focusSessions,
     calendarEvents,
+    calendarEventsTableAvailable,
   };
 }
 
@@ -532,6 +653,10 @@ export async function saveProfileAndPreferences(
     wallpaper: sanitizedWallpaper,
     companion: profile.companion,
     theme: profile.theme,
+    profileGender: profile.profileGender,
+    roomTheme: profile.roomTheme,
+    roomUnlockedStage: profile.roomUnlockedStage,
+    roomSuccessfulDays: profile.roomSuccessfulDays,
   });
 
   const profRes = await client.from('profiles').upsert(
@@ -543,10 +668,30 @@ export async function saveProfileAndPreferences(
       personal_goals: profile.personalGoals,
       focus_categories: profile.focusCategories,
       onboarding_completed: profile.onboardingCompleted,
+      profile_gender: profile.profileGender,
+      room_theme: profile.roomTheme,
+      room_unlocked_stage: profile.roomUnlockedStage,
+      room_successful_days: profile.roomSuccessfulDays,
     },
     { onConflict: 'id' }
   );
-  throwIfError(profRes.error);
+  if (profRes.error && isMissingSchemaObjectError(profRes.error)) {
+    const legacyProfRes = await client.from('profiles').upsert(
+      {
+        id: userId,
+        preferred_name: profile.preferredName.trim().slice(0, 80) || 'Friend',
+        email: profile.email,
+        bio: profile.bio.slice(0, 500),
+        personal_goals: profile.personalGoals,
+        focus_categories: profile.focusCategories,
+        onboarding_completed: profile.onboardingCompleted,
+      },
+      { onConflict: 'id' }
+    );
+    throwIfError(legacyProfRes.error);
+  } else {
+    throwIfError(profRes.error);
+  }
 
   const prefPayload = {
     user_id: userId,
@@ -587,6 +732,39 @@ export async function saveProfileAndPreferences(
   throwIfError(prefErr);
 }
 
+export async function fetchRemoteOnboardingSnapshot(
+  client: SupabaseClient,
+  userId: string
+): Promise<{ onboardingCompleted: boolean; habits: Habit[] }> {
+  const [profRes, habitsRes, remindersRes] = await Promise.all([
+    client.from('profiles').select('onboarding_completed').eq('id', userId).maybeSingle(),
+    client
+      .from('habits')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false }),
+    client.from('reminders').select('*').eq('user_id', userId),
+  ]);
+  throwIfError(profRes.error);
+  throwIfError(habitsRes.error);
+  throwIfError(remindersRes.error);
+
+  const extraCache = readExtraPrefCache(userId);
+  const reminderByHabitId = new Map<string, ReminderRow>();
+  for (const r of (remindersRes.data ?? []) as ReminderRow[]) {
+    reminderByHabitId.set(r.habit_id, r);
+  }
+  const habits = dedupeHabitsById(
+    ((habitsRes.data ?? []) as HabitRow[]).map((row) =>
+      mapHabit(row, reminderByHabitId.get(row.id), extraCache.habitScheduledTimes?.[row.id])
+    )
+  );
+  return {
+    onboardingCompleted: Boolean((profRes.data as { onboarding_completed?: boolean } | null)?.onboarding_completed),
+    habits,
+  };
+}
+
 export async function insertHabitRow(
   client: SupabaseClient,
   userId: string,
@@ -610,18 +788,82 @@ export async function insertHabitRow(
     scheduled_time: draft.scheduledTime || null,
     start_date: draft.startDate,
     archived: false,
+    ...(draft.clientKey ? { client_key: draft.clientKey } : {}),
   };
 
-  let { data: inserted, error } = await client
-    .from('habits')
-    .insert(basePayload)
-    .select('*')
-    .single();
+  let inserted: unknown = null;
+  let error: PostgrestError | null = null;
+
+  if (draft.clientKey && habitsClientKeyColumnSupported) {
+    // ignoreDuplicates guarantees an already-archived row with the same client_key is never un-archived
+    const res = await client
+      .from('habits')
+      .upsert(basePayload, { onConflict: 'user_id,client_key', ignoreDuplicates: true })
+      .select('*')
+      .maybeSingle();
+
+    if (res.error) {
+      if (isMissingSchemaObjectError(res.error)) {
+        habitsClientKeyColumnSupported = false;
+      }
+      error = res.error;
+    } else if (res.data) {
+      inserted = res.data;
+    } else {
+      const { data: existingRows, error: fetchConflictErr } = await client
+        .from('habits')
+        .select('*')
+        .eq('user_id', userId)
+        .eq('client_key', draft.clientKey)
+        .limit(1);
+      throwIfError(fetchConflictErr);
+      const winningRow = ((existingRows ?? []) as HabitRow[])[0];
+      if (winningRow) {
+        return mapHabit(winningRow, undefined, draft.scheduledTime);
+      }
+    }
+  } else {
+    const { client_key: _droppedKey, ...payloadWithoutClientKey } = basePayload as typeof basePayload & {
+      client_key?: string;
+    };
+    const res = await client
+      .from('habits')
+      .insert(payloadWithoutClientKey)
+      .select('*')
+      .single();
+    inserted = res.data;
+    error = res.error;
+  }
 
   if (error && isMissingSchemaObjectError(error)) {
-    const fallback = await client
+    // Graceful fallback before bloom_v1_final.sql (missing client_key or scheduled_time column):
+    // When creating onboarding starter habits, avoid recreating either active OR archived habits.
+    if (draft.clientKey?.startsWith('onboarding:')) {
+      const { data: existingRows } = await client
+        .from('habits')
+        .select('*')
+        .eq('user_id', userId);
+      const targetNorm = normalizeHabitTitle(basePayload.title);
+      const match = ((existingRows ?? []) as HabitRow[]).find(
+        (row) => normalizeHabitTitle(row.title) === targetNorm
+      );
+      if (match) {
+        return mapHabit(match, undefined, draft.scheduledTime);
+      }
+    }
+
+    const { client_key: _ignoredKey, ...noClientKeyPayload } = basePayload as typeof basePayload & {
+      client_key?: string;
+    };
+
+    const retryWithoutClientKey = await client
       .from('habits')
-      .insert({
+      .insert(noClientKeyPayload)
+      .select('*')
+      .single();
+
+    if (retryWithoutClientKey.error && isMissingSchemaObjectError(retryWithoutClientKey.error)) {
+      const legacyPayload = {
         user_id: userId,
         title: basePayload.title,
         description: basePayload.description,
@@ -633,11 +875,19 @@ export async function insertHabitRow(
         time_of_day: basePayload.time_of_day,
         start_date: basePayload.start_date,
         archived: false,
-      })
-      .select('*')
-      .single();
-    inserted = fallback.data;
-    error = fallback.error;
+      };
+
+      const fallback = await client
+        .from('habits')
+        .insert(legacyPayload)
+        .select('*')
+        .single();
+      inserted = fallback.data;
+      error = fallback.error;
+    } else {
+      inserted = retryWithoutClientKey.data;
+      error = retryWithoutClientKey.error;
+    }
   }
 
   throwIfError(error);
@@ -729,36 +979,30 @@ export async function updateHabitRow(
   throwIfError(error);
   const habitRow = updated as HabitRow;
 
-  const prevTimes = readExtraPrefCache(userId).habitScheduledTimes ?? {};
+  const prevTimes = { ...(readExtraPrefCache(userId).habitScheduledTimes ?? {}) };
+  if (draft.scheduledTime) {
+    prevTimes[habitId] = draft.scheduledTime;
+  } else {
+    delete prevTimes[habitId];
+  }
   writeExtraPrefCache(userId, {
-    habitScheduledTimes: {
-      ...prevTimes,
-      ...(draft.scheduledTime ? { [habitId]: draft.scheduledTime } : {}),
-    },
+    habitScheduledTimes: prevTimes,
   });
 
-  let reminderRow: ReminderRow | undefined;
-  if (draft.reminder) {
-    const { data: remData, error: remErr } = await client
-      .from('reminders')
-      .upsert(
-        {
-          user_id: userId,
-          habit_id: habitId,
-          enabled: draft.reminder.enabled,
-          reminder_time: draft.reminder.time,
-          weekdays:
-            draft.reminder.weekdays.length > 0 ? draft.reminder.weekdays : weekdays,
-        },
-        { onConflict: 'habit_id' }
-      )
-      .select('*')
-      .single();
-    throwIfError(remErr);
-    reminderRow = remData as ReminderRow;
-  }
+  await upsertHabitReminderRow(client, userId, habitId, draft.reminder);
+  const reminderRow: ReminderRow | undefined = draft.reminder
+    ? {
+        id: habitId,
+        user_id: userId,
+        habit_id: habitId,
+        enabled: draft.reminder.enabled,
+        reminder_time: draft.reminder.time,
+        weekdays:
+          draft.reminder.weekdays.length > 0 ? draft.reminder.weekdays : weekdays,
+      }
+    : undefined;
 
-  return mapHabit(habitRow, reminderRow, draft.scheduledTime);
+  return mapHabit(habitRow, reminderRow, draft.scheduledTime || undefined);
 }
 
 export async function upsertHabitReminderRow(
@@ -796,16 +1040,22 @@ export async function setHabitArchivedRow(
   habitId: string,
   archived: boolean,
   archivedAt?: string
-): Promise<void> {
-  const { error } = await client
+): Promise<Habit> {
+  const effectiveArchivedAt = archived ? archivedAt ?? getTodayKey() : null;
+  const { data, error } = await client
     .from('habits')
     .update({
       archived,
-      archived_at: archived ? archivedAt ?? null : null,
+      archived_at: effectiveArchivedAt,
     })
     .eq('id', habitId)
-    .eq('user_id', userId);
+    .eq('user_id', userId)
+    .select('*')
+    .single();
   throwIfError(error);
+  const extraCache = readExtraPrefCache(userId);
+  const row = data as HabitRow;
+  return mapHabit(row, undefined, extraCache.habitScheduledTimes?.[row.id]);
 }
 
 export async function deleteHabitRow(
@@ -970,7 +1220,8 @@ export async function upsertCalendarEventRow(
   client: SupabaseClient,
   userId: string,
   draft: CalendarEventDraft,
-  editingId?: string
+  editingId?: string,
+  skipRemote = false
 ): Promise<CalendarEvent> {
   const payload = {
     user_id: userId,
@@ -984,18 +1235,7 @@ export async function upsertCalendarEventRow(
     linked_habit_id: draft.linkedHabitId || null,
   };
 
-  const query = editingId
-    ? client
-        .from('calendar_events')
-        .update(payload)
-        .eq('id', editingId)
-        .eq('user_id', userId)
-        .select('*')
-        .single()
-    : client.from('calendar_events').insert(payload).select('*').single();
-
-  const { data, error } = await query;
-  if (error && isMissingSchemaObjectError(error)) {
+  const persistLocally = (): CalendarEvent => {
     const now = new Date().toISOString();
     const current = readLocalEvents(userId);
     const saved: CalendarEvent = editingId
@@ -1034,6 +1274,25 @@ export async function upsertCalendarEventRow(
       : [...current, saved];
     writeLocalEvents(userId, next);
     return saved;
+  };
+
+  if (skipRemote) {
+    return persistLocally();
+  }
+
+  const query = editingId
+    ? client
+        .from('calendar_events')
+        .update(payload)
+        .eq('id', editingId)
+        .eq('user_id', userId)
+        .select('*')
+        .single()
+    : client.from('calendar_events').insert(payload).select('*').single();
+
+  const { data, error } = await query;
+  if (error && isMissingSchemaObjectError(error)) {
+    return persistLocally();
   }
 
   throwIfError(error);
@@ -1044,8 +1303,26 @@ export async function toggleCalendarEventRow(
   client: SupabaseClient,
   userId: string,
   eventId: string,
-  completed: boolean
+  completed: boolean,
+  skipRemote = false
 ): Promise<void> {
+  const toggleLocally = () => {
+    const current = readLocalEvents(userId);
+    writeLocalEvents(
+      userId,
+      current.map((e) =>
+        e.id === eventId
+          ? { ...e, completed, completedAt: completed ? new Date().toISOString() : undefined }
+          : e
+      )
+    );
+  };
+
+  if (skipRemote) {
+    toggleLocally();
+    return;
+  }
+
   const { error } = await client
     .from('calendar_events')
     .update({
@@ -1056,15 +1333,7 @@ export async function toggleCalendarEventRow(
     .eq('user_id', userId);
 
   if (error && isMissingSchemaObjectError(error)) {
-    const current = readLocalEvents(userId);
-    writeLocalEvents(
-      userId,
-      current.map((e) =>
-        e.id === eventId
-          ? { ...e, completed, completedAt: completed ? new Date().toISOString() : undefined }
-          : e
-      )
-    );
+    toggleLocally();
     return;
   }
   throwIfError(error);
@@ -1073,8 +1342,22 @@ export async function toggleCalendarEventRow(
 export async function deleteCalendarEventRow(
   client: SupabaseClient,
   userId: string,
-  eventId: string
+  eventId: string,
+  skipRemote = false
 ): Promise<void> {
+  const deleteLocally = () => {
+    const current = readLocalEvents(userId);
+    writeLocalEvents(
+      userId,
+      current.filter((e) => e.id !== eventId)
+    );
+  };
+
+  if (skipRemote) {
+    deleteLocally();
+    return;
+  }
+
   const { error } = await client
     .from('calendar_events')
     .delete()
@@ -1082,11 +1365,7 @@ export async function deleteCalendarEventRow(
     .eq('user_id', userId);
 
   if (error && isMissingSchemaObjectError(error)) {
-    const current = readLocalEvents(userId);
-    writeLocalEvents(
-      userId,
-      current.filter((e) => e.id !== eventId)
-    );
+    deleteLocally();
     return;
   }
   throwIfError(error);
@@ -1113,4 +1392,11 @@ export async function deleteAllUserWorkspaceRows(
   throwIfError(fRes.error);
   throwIfError(prefRes.error);
   throwIfError(profRes.error);
+
+  try {
+    window.localStorage.removeItem(`${EXTRA_PREF_CACHE_PREFIX}${userId}`);
+    window.localStorage.removeItem(`${LOCAL_EVENTS_PREFIX}${userId}`);
+  } catch {
+    // Ignore storage cleanup restrictions
+  }
 }

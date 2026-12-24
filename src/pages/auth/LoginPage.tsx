@@ -79,7 +79,8 @@ export function LoginPage() {
     navigate('/dashboard');
   };
 
-  const alertMessage = serverBanner ?? sessionExpiredNotice;
+  const routeAuthNotice = (location.state as { authNotice?: string } | null)?.authNotice ?? null;
+  const alertMessage = serverBanner ?? sessionExpiredNotice ?? routeAuthNotice;
 
   return (
     <AuthLayout title="Welcome back" subtitle="Step into your calm daily space.">

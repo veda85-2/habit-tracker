@@ -19,6 +19,15 @@ export function getTodayKey(now: Date = new Date()): string {
   return format(now, 'yyyy-MM-dd');
 }
 
+export function getCurrentClockHHmm(now: Date = new Date()): string {
+  return format(now, 'HH:mm');
+}
+
+export function msUntilNextLocalMidnight(now: Date = new Date()): number {
+  const nextMidnight = startOfDay(addDays(now, 1));
+  return Math.max(250, nextMidnight.getTime() - now.getTime() + 50);
+}
+
 export function toDateKey(date: Date): string {
   return format(date, 'yyyy-MM-dd');
 }
@@ -73,14 +82,37 @@ export const WEEKDAY_SHORT_LABELS: { value: Weekday; short: string; single: stri
 ];
 
 /**
- * Determines whether a habit is scheduled on a given yyyy-MM-dd date.
- * Strictly respects startDate and archivedAt so historical and future analytics remain honest.
+ * Returns the effective yyyy-MM-dd archival cutoff date for an archived habit,
+ * or null if the habit is active. Clamped to todayKey so even if archived_at was
+ * omitted or recorded slightly ahead in UTC, archived habits are excluded today & onward.
  */
-export function isHabitScheduledOnDate(habit: Habit, dateKey: string): boolean {
-  if (dateKey < habit.startDate) {
+export function getEffectiveArchiveCutoff(
+  habit: Habit,
+  referenceDate: Date = new Date()
+): string | null {
+  if (!habit.archived) return null;
+  const todayKey = getTodayKey(referenceDate);
+  const rawCutoff = habit.archivedAt || todayKey;
+  return rawCutoff > todayKey ? todayKey : rawCutoff;
+}
+
+/**
+ * Determines whether a habit is scheduled on a given yyyy-MM-dd date.
+ * Strictly respects startDate (or creation date fallback), weekdays, and archivedAt
+ * so newly created habits never appear on earlier dates and archived habits hide from archivedAt onward.
+ */
+export function isHabitScheduledOnDate(
+  habit: Habit,
+  dateKey: string,
+  referenceDate: Date = new Date()
+): boolean {
+  const effectiveStartDate =
+    habit.startDate || (habit.createdAt ? toDateKey(new Date(habit.createdAt)) : '');
+  if (effectiveStartDate && dateKey < effectiveStartDate) {
     return false;
   }
-  if (habit.archived && habit.archivedAt && dateKey >= habit.archivedAt) {
+  const archiveCutoff = getEffectiveArchiveCutoff(habit, referenceDate);
+  if (archiveCutoff !== null && dateKey >= archiveCutoff) {
     return false;
   }
   if (habit.frequency === 'daily') {

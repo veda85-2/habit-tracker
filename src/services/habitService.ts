@@ -1,5 +1,31 @@
 import type { Habit, HabitCompletion, HabitDraft } from '../types';
 import { getTodayKey } from '../utils/date';
+import { normalizeHabitTitle } from '../utils/scheduling';
+
+export function createHabitClientKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `create:${crypto.randomUUID()}`;
+  }
+  return `create:${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+export function buildOnboardingHabitClientKey(title: string): string {
+  const normalized = normalizeHabitTitle(title).replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  return `onboarding:${normalized || 'habit'}`;
+}
+
+/**
+ * Deduplicates habits strictly by database/entity ID.
+ * Never merges or hides distinct database rows that happen to share a title.
+ */
+export function dedupeHabitsById(habits: Habit[]): Habit[] {
+  const byId = new Map<string, Habit>();
+  for (const habit of habits) {
+    if (!habit.id) continue;
+    byId.set(habit.id, habit);
+  }
+  return Array.from(byId.values());
+}
 
 export function createHabitEntity(draft: HabitDraft): Habit {
   const id = `hab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -7,6 +33,7 @@ export function createHabitEntity(draft: HabitDraft): Habit {
     draft.frequency === 'daily' ? ([0, 1, 2, 3, 4, 5, 6] as Habit['weekdays']) : [...draft.weekdays];
   return {
     id,
+    clientKey: draft.clientKey,
     title: draft.title.trim(),
     description: draft.description?.trim() || undefined,
     category: draft.category,
@@ -15,6 +42,7 @@ export function createHabitEntity(draft: HabitDraft): Habit {
     frequency: draft.frequency,
     weekdays,
     timeOfDay: draft.timeOfDay,
+    scheduledTime: draft.scheduledTime || undefined,
     startDate: draft.startDate || getTodayKey(),
     archived: false,
     createdAt: new Date().toISOString(),
@@ -42,6 +70,7 @@ export function updateHabitEntity(existing: Habit, draft: HabitDraft): Habit {
     frequency: draft.frequency,
     weekdays,
     timeOfDay: draft.timeOfDay,
+    scheduledTime: draft.scheduledTime || undefined,
     startDate: draft.startDate || existing.startDate,
     reminder: draft.reminder
       ? {
@@ -70,17 +99,27 @@ export function restoreHabitEntity(habit: Habit): Habit {
   };
 }
 
+export function dedupeCompletions(completions: HabitCompletion[]): HabitCompletion[] {
+  const byKey = new Map<string, HabitCompletion>();
+  for (const record of completions) {
+    byKey.set(`${record.habitId}::${record.date}`, record);
+  }
+  return Array.from(byKey.values());
+}
+
 export function toggleCompletionRecord(
   completions: HabitCompletion[],
   habitId: string,
   dateKey: string
 ): { nextCompletions: HabitCompletion[]; completed: boolean } {
-  const existingIndex = completions.findIndex(
+  const exists = completions.some(
     (c) => c.habitId === habitId && c.date === dateKey
   );
 
-  if (existingIndex >= 0) {
-    const nextCompletions = completions.filter((_, idx) => idx !== existingIndex);
+  if (exists) {
+    const nextCompletions = completions.filter(
+      (c) => !(c.habitId === habitId && c.date === dateKey)
+    );
     return { nextCompletions, completed: false };
   }
 
@@ -92,7 +131,7 @@ export function toggleCompletionRecord(
   };
 
   return {
-    nextCompletions: [...completions, nextRecord],
+    nextCompletions: dedupeCompletions([...completions, nextRecord]),
     completed: true,
   };
 }

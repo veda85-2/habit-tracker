@@ -8,7 +8,7 @@ export default defineConfig({
     react(),
     tailwindcss(),
     VitePWA({
-      registerType: 'autoUpdate',
+      registerType: 'prompt',
       includeAssets: [
         'favicon.svg',
         'apple-touch-icon.png',
@@ -60,13 +60,13 @@ export default defineConfig({
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
         cleanupOutdatedCaches: true,
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/auth\//, /^\/rest\//, /^\/offline\.html$/],
+        navigateFallbackDenylist: [/^\/api\//, /^\/auth\/v1\//, /^\/rest\//, /^\/offline\.html$/],
         runtimeCaching: [
           {
             // Never cache Supabase API, auth endpoints, or private user data
             urlPattern: ({ url }) =>
               url.hostname.endsWith('.supabase.co') ||
-              url.pathname.startsWith('/auth/') ||
+              url.pathname.startsWith('/auth/v1/') ||
               url.pathname.startsWith('/rest/') ||
               url.pathname.startsWith('/api/'),
             handler: 'NetworkOnly',

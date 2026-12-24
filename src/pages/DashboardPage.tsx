@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  AlertCircle,
   CheckCircle2,
   ChevronDown,
   Clock,
@@ -29,13 +30,11 @@ import {
 } from '../services/analyticsService';
 import type { Habit } from '../types';
 import { cn } from '../utils/cn';
-import { getTimeOfDayGreeting, getTodayKey } from '../utils/date';
+import { fromDateKey, getTimeOfDayGreeting } from '../utils/date';
 import {
   compareHabitsChronologically,
-  formatClockLabel,
-  getCalendarEventSortKey,
-  getHabitChronologicalKey,
-  getHabitScheduleLabel,
+  isHabitOverdueToday,
+  selectDashboardHighlightTask,
 } from '../utils/scheduling';
 
 export function DashboardPage() {
@@ -46,6 +45,8 @@ export function DashboardPage() {
     completions,
     calendarEvents,
     goals,
+    todayKey,
+    currentTimeHHmm,
     companionProgression,
     companionBurst,
     triggerCompanionBurst,
@@ -56,7 +57,7 @@ export function DashboardPage() {
     toggleHabitCompletion,
   } = useApp();
 
-  const todayKey = getTodayKey();
+  const referenceDate = useMemo(() => fromDateKey(todayKey), [todayKey]);
   const [habitModalOpen, setHabitModalOpen] = useState(false);
   const [editingHabit, setEditingHabit] = useState<Habit | null>(null);
   const [showCompleted, setShowCompleted] = useState(false);
@@ -64,13 +65,16 @@ export function DashboardPage() {
   const completionLookup = useMemo(() => buildCompletionLookup(completions), [completions]);
 
   const daySummary = useMemo(
-    () => getDaySummary(habits, completions, todayKey, new Date(), completionLookup),
-    [habits, completions, todayKey, completionLookup]
+    () => getDaySummary(habits, completions, todayKey, referenceDate, completionLookup),
+    [habits, completions, todayKey, referenceDate, completionLookup]
   );
 
   const scheduledHabits = useMemo(
-    () => getScheduledHabitsForDate(habits, todayKey).sort(compareHabitsChronologically),
-    [habits, todayKey]
+    () =>
+      getScheduledHabitsForDate(habits, todayKey, referenceDate).sort(
+        compareHabitsChronologically
+      ),
+    [habits, todayKey, referenceDate]
   );
 
   const pendingHabits = useMemo(
@@ -90,27 +94,9 @@ export function DashboardPage() {
   );
 
   const upcomingTask = useMemo(() => {
-    const todayEvents = calendarEvents
-      .filter((e) => e.date === todayKey && !e.completed)
-      .map((e) => ({
-        title: e.title,
-        time: e.startTime ? formatClockLabel(e.startTime) : 'Today',
-        sortKey: getCalendarEventSortKey(e),
-        habitId: e.linkedHabitId,
-      }));
-
-    const pendingItems = pendingHabits.map((h) => ({
-      title: h.title,
-      time: getHabitScheduleLabel(h),
-      sortKey: getHabitChronologicalKey(h),
-      habitId: h.id,
-    }));
-
-    const combined = [...pendingItems, ...todayEvents].sort((a, b) =>
-      a.sortKey.localeCompare(b.sortKey)
-    );
-    return combined[0] ?? null;
-  }, [calendarEvents, pendingHabits, todayKey]);
+    const todayEvents = calendarEvents.filter((e) => e.date === todayKey && !e.completed);
+    return selectDashboardHighlightTask(pendingHabits, todayEvents, currentTimeHHmm);
+  }, [calendarEvents, pendingHabits, todayKey, currentTimeHHmm]);
 
   const companion = useCompanionState({
     companionName: profile.companionName,
@@ -155,9 +141,29 @@ export function DashboardPage() {
               </p>
               {upcomingTask ? (
                 <>
-                  <div className="inline-flex items-center gap-1.5 rounded-full bg-[#211441]/70 px-3 py-1 text-xs font-semibold text-[#E8D9FF] backdrop-blur-xs border border-[#E8D9FF]/20">
-                    <Clock className="h-3.5 w-3.5 text-[#FF686B]" />
-                    <span>Next · {upcomingTask.time}</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div
+                      className={cn(
+                        'inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold backdrop-blur-xs border',
+                        upcomingTask.isOverdue
+                          ? 'bg-[#FF686B]/25 text-[#FFF9FC] border-[#FF686B]/45'
+                          : 'bg-[#211441]/70 text-[#E8D9FF] border-[#E8D9FF]/20'
+                      )}
+                    >
+                      {upcomingTask.isOverdue ? (
+                        <AlertCircle className="h-3.5 w-3.5 text-[#FF686B]" />
+                      ) : (
+                        <Clock className="h-3.5 w-3.5 text-[#FF686B]" />
+                      )}
+                      <span>
+                        {upcomingTask.isOverdue ? 'Overdue' : 'Next'} · {upcomingTask.time}
+                      </span>
+                    </div>
+                    {!upcomingTask.isOverdue && upcomingTask.overdueCount > 0 && (
+                      <span className="inline-flex items-center rounded-full bg-[#FF686B]/20 border border-[#FF686B]/35 px-2.5 py-0.5 text-[11px] font-semibold text-[#FFE2E3]">
+                        {upcomingTask.overdueCount} earlier pending
+                      </span>
+                    )}
                   </div>
                   <h1 className="font-editorial text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight text-[#FFF9FC] leading-tight">
                     {upcomingTask.title}
@@ -264,7 +270,7 @@ export function DashboardPage() {
               ) : (
                 <div className="space-y-2.5">
                   {pendingHabits.map((habit) => {
-                    const stats = calculateHabitStreaks(habit, completionLookup);
+                    const stats = calculateHabitStreaks(habit, completionLookup, referenceDate);
 
                     return (
                       <HabitRow
@@ -272,6 +278,7 @@ export function DashboardPage() {
                         habit={habit}
                         completed={false}
                         canToggle
+                        isOverdue={isHabitOverdueToday(habit, currentTimeHHmm)}
                         currentStreak={stats.currentStreak}
                         completionRate={stats.completionRate}
                         onToggle={() => toggleHabitCompletion(habit.id, todayKey)}
@@ -318,7 +325,7 @@ export function DashboardPage() {
                       >
                         <div className="space-y-2 pt-2.5">
                           {completedHabits.map((habit) => {
-                            const stats = calculateHabitStreaks(habit, completionLookup);
+                            const stats = calculateHabitStreaks(habit, completionLookup, referenceDate);
 
                             return (
                               <HabitRow

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Fingerprint, Lock } from 'lucide-react';
 import { useApp } from '../../contexts/AppContext';
 import { isValidSixDigitPin } from '../../services/securityService';
@@ -18,7 +18,17 @@ export function LockScreen() {
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
 
-  if (!isAppLocked || !security.appPinHash) return null;
+  const lockActive = Boolean(isAppLocked && security.appPinHash);
+
+  useEffect(() => {
+    if (!lockActive) {
+      setPin('');
+      setError('');
+      setChecking(false);
+    }
+  }, [lockActive]);
+
+  if (!lockActive) return null;
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();

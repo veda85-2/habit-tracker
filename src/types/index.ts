@@ -67,6 +67,7 @@ export interface HabitReminder {
 
 export interface Habit {
   id: string;
+  clientKey?: string;
   title: string;
   description?: string;
   category: HabitCategory;
@@ -251,6 +252,12 @@ export interface SecurityPreferences {
   biometricCredentialId: string | null;
 }
 
+export type ProfileGender = 'female' | 'male' | 'unspecified';
+
+export type ProgressiveRoomTheme = 'astronomy' | 'floral';
+
+export type ProgressiveRoomStage = 1 | 2 | 3;
+
 export interface UserProfile {
   preferredName: string;
   email: string;
@@ -258,6 +265,10 @@ export interface UserProfile {
   personalGoals: string[];
   focusCategories: HabitCategory[];
   onboardingCompleted: boolean;
+  profileGender: ProfileGender;
+  roomTheme: ProgressiveRoomTheme;
+  roomUnlockedStage: ProgressiveRoomStage;
+  roomSuccessfulDays: number;
   theme: ThemeId;
   darkMode: boolean;
   companionName: string;
@@ -603,6 +614,7 @@ export type AuthStatus = 'loading' | 'authenticated' | 'unauthenticated';
 export type ProfileLoadStatus = 'idle' | 'loading' | 'ready' | 'error';
 
 export interface HabitDraft {
+  clientKey?: string;
   title: string;
   description?: string;
   category: HabitCategory;

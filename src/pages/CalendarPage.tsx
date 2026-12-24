@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { addDays, addMonths, format, isSameMonth, subDays, subMonths } from 'date-fns';
 import {
   AlertCircle,
@@ -6,6 +6,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Flag,
   Lock,
   Pencil,
@@ -21,8 +22,8 @@ import { useApp } from '../contexts/AppContext';
 import {
   buildCompletionLookup,
   getDaySummary,
+  getHabitsForDateWithHistory,
   getMonthStatistics,
-  getScheduledHabitsForDate,
   isHabitCompletedOnDate,
 } from '../services/analyticsService';
 import type { CalendarEvent, CalendarEventColor, Habit } from '../types';
@@ -31,7 +32,6 @@ import {
   formatReadableDate,
   fromDateKey,
   getMonthCalendarGrid,
-  getTodayKey,
   getWeekDays,
   toDateKey,
 } from '../utils/date';
@@ -40,9 +40,17 @@ import {
   getHabitChronologicalKey,
   getHabitReminderTimeLabel,
   getHabitScheduleLabel,
+  getTimelinePeriodBucket,
+  type TimelinePeriod,
 } from '../utils/scheduling';
 
 const DAY_HEADERS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const TIMELINE_PERIOD_ORDER: Array<{ id: TimelinePeriod; label: string }> = [
+  { id: 'Morning', label: 'Morning' },
+  { id: 'Afternoon', label: 'Afternoon' },
+  { id: 'Evening', label: 'Evening' },
+  { id: 'Anytime', label: 'Anytime & All-Day' },
+];
 
 const TIMELINE_DOT_HEX: Record<CalendarEventColor, string> = {
   violet: '#762BEE',
@@ -64,6 +72,7 @@ interface TimelineEntry {
   id: string;
   sortTime: string;
   isUntimed: boolean;
+  period: TimelinePeriod;
   displayTime: string;
   reminderTime?: string | null;
   title: string;
@@ -86,6 +95,8 @@ export function CalendarPage() {
     journalEntries,
     security,
     isJournalUnlocked,
+    todayKey,
+    calendarEventsSchemaMissing,
     toggleHabitCompletion,
     createCalendarEvent,
     editCalendarEvent,
@@ -93,10 +104,23 @@ export function CalendarPage() {
     deleteCalendarEvent,
   } = useApp();
 
-  const todayKey = getTodayKey();
+  const referenceDate = useMemo(() => fromDateKey(todayKey), [todayKey]);
   const [viewMode, setViewMode] = useState<'week' | 'month'>('week');
-  const [currentMonth, setCurrentMonth] = useState<Date>(() => new Date());
+  const [currentMonth, setCurrentMonth] = useState<Date>(() => fromDateKey(todayKey));
   const [selectedDateKey, setSelectedDateKey] = useState<string>(todayKey);
+  const previousTodayKeyRef = useRef<string>(todayKey);
+
+  // Advance selected date at local midnight ONLY if user was viewing today; preserve historical/future inspections
+  useEffect(() => {
+    if (previousTodayKeyRef.current !== todayKey) {
+      if (selectedDateKey === previousTodayKeyRef.current) {
+        const nextToday = fromDateKey(todayKey);
+        setSelectedDateKey(todayKey);
+        setCurrentMonth(nextToday);
+      }
+      previousTodayKeyRef.current = todayKey;
+    }
+  }, [todayKey, selectedDateKey]);
 
   const [eventModalOpen, setEventModalOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState<CalendarEvent | null>(null);
@@ -107,19 +131,19 @@ export function CalendarPage() {
   const lookup = useMemo(() => buildCompletionLookup(completions), [completions]);
 
   const monthStats = useMemo(
-    () => getMonthStatistics(habits, completions, currentMonth),
-    [habits, completions, currentMonth]
+    () => getMonthStatistics(habits, completions, currentMonth, referenceDate),
+    [habits, completions, currentMonth, referenceDate]
   );
 
-  // Memoize monthly heatmap cells so selecting a date doesn't recalculate 42 summaries unnecessarily
+  // Memoize monthly heatmap cells so selecting a date preserves responsiveness
   const monthCellSummaries = useMemo(() => {
     const map = new Map<string, ReturnType<typeof getDaySummary>>();
     for (const d of gridDates) {
       const key = toDateKey(d);
-      map.set(key, getDaySummary(habits, completions, key, new Date(), lookup));
+      map.set(key, getDaySummary(habits, completions, key, referenceDate, lookup));
     }
     return map;
-  }, [gridDates, habits, completions, lookup]);
+  }, [gridDates, habits, completions, referenceDate, lookup]);
 
   // Overdue items (incomplete events/deadlines strictly before todayKey)
   const overdueEvents = useMemo(
@@ -128,8 +152,8 @@ export function CalendarPage() {
   );
 
   const selectedDaySummary = useMemo(
-    () => getDaySummary(habits, completions, selectedDateKey, new Date(), lookup),
-    [habits, completions, selectedDateKey, lookup]
+    () => getDaySummary(habits, completions, selectedDateKey, referenceDate, lookup),
+    [habits, completions, selectedDateKey, referenceDate, lookup]
   );
 
   const selectedJournal = useMemo(() => {
@@ -142,37 +166,46 @@ export function CalendarPage() {
     const isPastDay = selectedDateKey < todayKey;
     const isFutureDay = selectedDateKey > todayKey;
 
-    const scheduledHabits = getScheduledHabitsForDate(habits, selectedDateKey).map(
-      (habit): TimelineEntry => {
-        const done =
-          !isFutureDay && isHabitCompletedOnDate(lookup, habit.id, selectedDateKey);
-        return {
-          id: `hab-${habit.id}`,
-          sortTime: getHabitChronologicalKey(habit),
-          isUntimed: !habit.scheduledTime,
-          displayTime: getHabitScheduleLabel(habit),
-          reminderTime: getHabitReminderTimeLabel(habit),
-          title: habit.title,
-          subtitle: habit.category,
-          dotColor: habitColorToDotHex(habit.color),
-          source: 'habit',
-          kind: 'habit',
-          completed: done,
-          canToggle: !isFutureDay,
-          overdue: false,
-          habit,
-        };
-      }
-    );
+    const scheduledHabits = getHabitsForDateWithHistory(
+      habits,
+      lookup,
+      selectedDateKey,
+      referenceDate
+    ).map((habit): TimelineEntry => {
+      const done =
+        !isFutureDay && isHabitCompletedOnDate(lookup, habit.id, selectedDateKey);
+      const sortTime = getHabitChronologicalKey(habit);
+      const isUntimed = !habit.scheduledTime;
+      return {
+        id: `hab-${habit.id}`,
+        sortTime,
+        isUntimed,
+        period: getTimelinePeriodBucket(sortTime, habit.timeOfDay, isUntimed),
+        displayTime: getHabitScheduleLabel(habit),
+        reminderTime: getHabitReminderTimeLabel(habit),
+        title: habit.title,
+        subtitle: habit.archived ? `${habit.category} · Archived` : habit.category,
+        dotColor: habitColorToDotHex(habit.color),
+        source: 'habit',
+        kind: 'habit',
+        completed: done,
+        canToggle: !isFutureDay,
+        overdue: false,
+        habit,
+      };
+    });
 
     const dayEvents = calendarEvents
       .filter((e) => e.date === selectedDateKey)
       .map((ev): TimelineEntry => {
         const isOverdue = !ev.completed && isPastDay;
+        const sortTime = getCalendarEventSortKey(ev);
+        const isUntimed = !ev.startTime;
         return {
           id: `evt-${ev.id}`,
-          sortTime: getCalendarEventSortKey(ev),
-          isUntimed: !ev.startTime,
+          sortTime,
+          isUntimed,
+          period: getTimelinePeriodBucket(sortTime, undefined, isUntimed),
           displayTime: ev.startTime
             ? formatClockLabel(ev.startTime)
             : ev.kind === 'deadline'
@@ -197,11 +230,26 @@ export function CalendarPage() {
       if (a.isUntimed !== b.isUntimed) return a.isUntimed ? 1 : -1;
       return a.title.localeCompare(b.title);
     });
-  }, [habits, calendarEvents, selectedDateKey, todayKey, lookup]);
+  }, [habits, calendarEvents, selectedDateKey, todayKey, referenceDate, lookup]);
+
+  const groupedTimeline = useMemo(
+    () =>
+      TIMELINE_PERIOD_ORDER.map((group) => ({
+        ...group,
+        items: timelineItems.filter((item) => item.period === group.id),
+      })).filter((group) => group.items.length > 0),
+    [timelineItems]
+  );
 
   const handleSelectDate = (dateObj: Date) => {
     setSelectedDateKey(toDateKey(dateObj));
     setCurrentMonth(dateObj);
+  };
+
+  const handleSwitchView = (nextView: 'week' | 'month') => {
+    setViewMode(nextView);
+    // Preserve selectedDateKey across view switches and keep month header synced cleanly
+    setCurrentMonth(fromDateKey(selectedDateKey));
   };
 
   return (
@@ -221,7 +269,7 @@ export function CalendarPage() {
           <div className="inline-flex rounded-full bg-[var(--bg-subtle)] p-1">
             <button
               type="button"
-              onClick={() => setViewMode('week')}
+              onClick={() => handleSwitchView('week')}
               className={cn(
                 'rounded-full px-3.5 py-1 text-xs font-semibold transition-colors cursor-pointer',
                 viewMode === 'week'
@@ -233,7 +281,7 @@ export function CalendarPage() {
             </button>
             <button
               type="button"
-              onClick={() => setViewMode('month')}
+              onClick={() => handleSwitchView('month')}
               className={cn(
                 'rounded-full px-3.5 py-1 text-xs font-semibold transition-colors cursor-pointer',
                 viewMode === 'month'
@@ -249,7 +297,7 @@ export function CalendarPage() {
             variant="secondary"
             size="sm"
             onClick={() => {
-              const now = new Date();
+              const now = fromDateKey(todayKey);
               setCurrentMonth(now);
               setSelectedDateKey(todayKey);
             }}
@@ -258,6 +306,16 @@ export function CalendarPage() {
           </Button>
         </div>
       </div>
+
+      {calendarEventsSchemaMissing && (
+        <div className="flex items-start gap-2.5 rounded-2xl border border-[var(--border-warm)] bg-[var(--bg-subtle)]/75 px-4 py-2.5 text-xs text-[var(--text-secondary)]">
+          <AlertCircle className="h-4 w-4 shrink-0 text-[#762BEE] mt-0.5" />
+          <span>
+            Custom calendar events are stored locally on this device until the{' '}
+            <code className="font-mono text-[11px]">calendar_events</code> SQL migration is applied in Supabase.
+          </span>
+        </div>
+      )}
 
       {/* Overdue Task / Deadline Indicator Strip */}
       {overdueEvents.length > 0 && (
@@ -348,10 +406,10 @@ export function CalendarPage() {
         </div>
       </div>
 
-      {/* Month Heatmap View */}
+      {/* Month Heatmap View (Compact, Responsive Purple & Lavender Productivity Heatmap) */}
       {viewMode === 'month' && (
-        <div className="bloom-surface rounded-3xl p-4 sm:p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
+        <div className="bloom-surface rounded-3xl p-4 sm:p-5 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="font-editorial text-lg font-bold text-[var(--text-strong)]">
                 {format(currentMonth, 'MMMM yyyy')}
@@ -381,75 +439,117 @@ export function CalendarPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-7 gap-1 sm:gap-2 text-center">
-            {DAY_HEADERS.map((d) => (
-              <div
-                key={d}
-                className="py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]"
-              >
-                {d}
-              </div>
-            ))}
-          </div>
-
-          <div className="grid grid-cols-7 gap-1 sm:gap-2">
-            {gridDates.map((dateObj) => {
-              const dateKey = toDateKey(dateObj);
-              const inCurrentMonth = isSameMonth(dateObj, currentMonth);
-              const summary = monthCellSummaries.get(dateKey);
-              const isSelected = dateKey === selectedDateKey;
-              const isToday = dateKey === todayKey;
-              const hasDeadline = calendarEvents.some(
-                (e) => e.date === dateKey && e.kind === 'deadline'
-              );
-              const hasOverdue = calendarEvents.some(
-                (e) => e.date === dateKey && !e.completed && dateKey < todayKey
-              );
-
-              let cellClass = 'bg-[var(--bg-card)] text-[var(--text-strong)]';
-              if (!inCurrentMonth) {
-                cellClass = 'opacity-35 bg-transparent text-[var(--text-muted)]';
-              } else if (summary && summary.scheduledCount > 0 && !summary.isFuture) {
-                if (summary.completionRate >= 90) {
-                  cellClass = 'bg-[#762BEE] text-[#FFF9FC] font-bold';
-                } else if (summary.completionRate >= 50) {
-                  cellClass = 'bg-[#762BEE]/25 text-[var(--text-strong)] font-semibold';
-                } else if (summary.completionRate > 0) {
-                  cellClass = 'bg-[var(--lavender-soft)] text-[var(--text-strong)]';
-                } else {
-                  cellClass = 'bg-[var(--coral-soft)] text-[var(--coral-deep)]';
-                }
-              }
-
-              return (
-                <button
-                  key={dateKey}
-                  type="button"
-                  onClick={() => handleSelectDate(dateObj)}
-                  className={cn(
-                    'relative aspect-square rounded-2xl flex flex-col items-center justify-center text-xs sm:text-sm transition-all cursor-pointer',
-                    cellClass,
-                    isSelected && 'ring-2 ring-[#FF686B] ring-offset-2 ring-offset-[var(--bg-card)]',
-                    isToday && !isSelected && 'ring-1 ring-[#762BEE]'
-                  )}
+          <div className="mx-auto w-full max-w-xl space-y-1.5">
+            <div className="grid grid-cols-7 gap-1 sm:gap-1.5 text-center">
+              {DAY_HEADERS.map((d) => (
+                <div
+                  key={d}
+                  className="py-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]"
                 >
-                  <span>{format(dateObj, 'd')}</span>
-                  {inCurrentMonth && (hasDeadline || hasOverdue) && (
-                    <span
-                      className={cn(
-                        'mt-0.5 h-1.5 w-1.5 rounded-full',
-                        hasOverdue ? 'bg-[#FF686B]' : 'bg-[#E8D9FF]'
-                      )}
-                    />
-                  )}
-                </button>
-              );
-            })}
+                  {d}
+                </div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
+              {gridDates.map((dateObj) => {
+                const dateKey = toDateKey(dateObj);
+                const inCurrentMonth = isSameMonth(dateObj, currentMonth);
+                const summary = monthCellSummaries.get(dateKey);
+                const isSelected = dateKey === selectedDateKey;
+                const isToday = dateKey === todayKey;
+                const hasDeadline = calendarEvents.some(
+                  (e) => e.date === dateKey && e.kind === 'deadline'
+                );
+                const hasOverdue = calendarEvents.some(
+                  (e) => e.date === dateKey && !e.completed && dateKey < todayKey
+                );
+                const hasPastScheduled = Boolean(
+                  inCurrentMonth && summary && summary.scheduledCount > 0 && !summary.isFuture
+                );
+
+                let cellClass = 'bg-[var(--bg-subtle)]/35 text-[var(--text-secondary)]';
+                if (!inCurrentMonth) {
+                  cellClass = 'opacity-30 bg-transparent text-[var(--text-muted)]';
+                } else if (summary?.isFuture) {
+                  cellClass = 'bg-transparent text-[var(--text-muted)]/75';
+                } else if (hasPastScheduled && summary) {
+                  if (summary.completionRate >= 90) {
+                    cellClass = 'bg-[#762BEE] text-[#FFF9FC] font-bold shadow-xs';
+                  } else if (summary.completionRate >= 50) {
+                    cellClass = 'bg-[#9F6DF7]/35 text-[var(--text-strong)] font-bold';
+                  } else if (summary.completionRate > 0) {
+                    cellClass = 'bg-[#E8D9FF] text-[#4E16AE] font-semibold';
+                  } else {
+                    cellClass = 'bg-[var(--bg-subtle)]/80 text-[var(--text-muted)]';
+                  }
+                }
+
+                return (
+                  <button
+                    key={dateKey}
+                    type="button"
+                    onClick={() => handleSelectDate(dateObj)}
+                    aria-label={
+                      hasPastScheduled && summary
+                        ? `${formatReadableDate(dateKey)}, ${summary.completionRate}% completed`
+                        : formatReadableDate(dateKey)
+                    }
+                    className={cn(
+                      'relative h-11 sm:h-12 w-full rounded-xl flex flex-col items-center justify-center transition-all cursor-pointer select-none',
+                      cellClass,
+                      isSelected && 'ring-2 ring-[#FF686B] ring-offset-1 ring-offset-[var(--bg-card)]',
+                      isToday && !isSelected && 'ring-1 ring-[#762BEE]'
+                    )}
+                  >
+                    <span className="text-xs sm:text-sm leading-none tabular-nums">
+                      {format(dateObj, 'd')}
+                    </span>
+                    {hasPastScheduled && summary && (
+                      <span
+                        className={cn(
+                          'mt-0.5 text-[9px] leading-none font-bold tabular-nums',
+                          summary.completionRate >= 90
+                            ? 'text-[#E8D9FF]'
+                            : summary.completionRate > 0
+                              ? 'text-[#5A21C2]'
+                              : 'text-[var(--text-muted)]'
+                        )}
+                      >
+                        {summary.completionRate}%
+                      </span>
+                    )}
+                    {inCurrentMonth && (hasDeadline || hasOverdue) && (
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'absolute top-1 right-1 h-1.5 w-1.5 rounded-full',
+                          hasOverdue ? 'bg-[#FF686B]' : 'bg-[#B794FF]'
+                        )}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Minimal Purple & Lavender Legend */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 text-[10px] font-medium text-[var(--text-muted)]">
+              <span>Future dates excluded from averages</span>
+              <div className="flex items-center gap-1.5">
+                <span>0%</span>
+                <span className="h-2.5 w-2.5 rounded-sm bg-[var(--bg-subtle)]/80" />
+                <span className="h-2.5 w-2.5 rounded-sm bg-[#E8D9FF]" />
+                <span className="h-2.5 w-2.5 rounded-sm bg-[#9F6DF7]/45" />
+                <span className="h-2.5 w-2.5 rounded-sm bg-[#762BEE]" />
+                <span>100%</span>
+              </div>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Selected Day Vertical Timeline (Tasks, Deadlines, Scheduled Habits, Events) */}
+      {/* Selected Day Vertical Timeline (Grouped by Time of Day) */}
       <section aria-label="Daily timeline" className="bloom-surface rounded-3xl p-5 sm:p-6 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -459,7 +559,7 @@ export function CalendarPage() {
             <p className="text-xs text-[var(--text-secondary)]">
               {selectedDaySummary.isFuture
                 ? 'Upcoming schedule'
-                : `${selectedDaySummary.completedCount} of ${selectedDaySummary.scheduledCount} habits completed`}
+                : `${selectedDaySummary.completedCount} of ${selectedDaySummary.scheduledCount} habits completed · ${selectedDaySummary.completionRate}%`}
             </p>
           </div>
 
@@ -476,112 +576,124 @@ export function CalendarPage() {
           </Button>
         </div>
 
-        {timelineItems.length === 0 ? (
+        {groupedTimeline.length === 0 ? (
           <EmptyState
             title="Nothing scheduled yet"
             description="Tap + to add a task, deadline, or study block for this date."
             className="py-8"
           />
         ) : (
-          <div className="relative pl-6 space-y-5">
-            {/* Vertical Connecting Line */}
-            <span
-              aria-hidden="true"
-              className="absolute left-[11px] top-3 bottom-3 w-[2px] rounded-full bg-[var(--lavender)]/60"
-            />
-
-            {timelineItems.map((item) => (
-              <div key={item.id} className="relative flex items-start justify-between gap-3">
-                {/* Timeline Colored Dot */}
-                <button
-                  type="button"
-                  disabled={!item.canToggle}
-                  onClick={() => {
-                    if (item.source === 'habit' && item.habit) {
-                      toggleHabitCompletion(item.habit.id, selectedDateKey);
-                    } else if (item.source === 'event' && item.event) {
-                      void toggleCalendarEvent(item.event.id);
-                    }
-                  }}
-                  aria-label={
-                    item.completed ? `Uncheck ${item.title}` : `Complete ${item.title}`
-                  }
-                  style={{
-                    backgroundColor: item.completed ? item.dotColor : 'var(--bg-card)',
-                    borderColor: item.dotColor,
-                  }}
-                  className={cn(
-                    'absolute -left-6 top-1 flex h-5.5 w-5.5 items-center justify-center rounded-full border-2 transition-transform cursor-pointer',
-                    item.completed && 'text-[#FFF9FC]',
-                    !item.canToggle && 'opacity-50 cursor-not-allowed'
-                  )}
-                >
-                  {item.completed && <Check className="h-3 w-3" />}
-                </button>
-
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-bold tabular-nums text-[var(--text-secondary)]">
-                      {item.displayTime}
-                    </span>
-                    {item.reminderTime && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--coral-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--coral-deep)]">
-                        <Bell className="h-2.5 w-2.5" />
-                        Reminder · {item.reminderTime}
-                      </span>
-                    )}
-                    {item.kind === 'deadline' && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--coral-soft)] px-2 py-0.5 text-[10px] font-bold text-[var(--coral-deep)]">
-                        <Flag className="h-2.5 w-2.5" />
-                        Deadline
-                      </span>
-                    )}
-                    {item.overdue && (
-                      <span className="rounded-full bg-[#FF686B] px-2 py-0.5 text-[10px] font-bold text-[#FFF9FC]">
-                        Overdue
-                      </span>
-                    )}
-                  </div>
-
-                  <p
-                    className={cn(
-                      'text-sm sm:text-base font-bold text-[var(--text-strong)]',
-                      item.completed && 'line-through text-[var(--text-muted)]'
-                    )}
-                  >
-                    {item.title}
-                  </p>
-
-                  {item.subtitle && (
-                    <p className="text-xs text-[var(--text-secondary)]">{item.subtitle}</p>
-                  )}
+          <div className="space-y-6">
+            {groupedTimeline.map((group) => (
+              <div key={group.id} className="space-y-3">
+                <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                  <Clock className="h-3.5 w-3.5 text-[#762BEE]" />
+                  <span>{group.label}</span>
+                  <span className="text-[10px] font-semibold">({group.items.length})</span>
                 </div>
 
-                <div className="flex items-center gap-1 shrink-0">
-                  {!item.completed && (
-                    <Link
-                      to={`/focus?title=${encodeURIComponent(item.title)}${
-                        item.habit ? `&habitId=${encodeURIComponent(item.habit.id)}` : ''
-                      }`}
-                      aria-label={`Focus on ${item.title}`}
-                      className="rounded-full p-1.5 text-[#762BEE] hover:bg-[var(--violet-soft)] transition-colors"
-                    >
-                      <Play className="h-3.5 w-3.5 fill-current" />
-                    </Link>
-                  )}
-                  {item.source === 'event' && item.event && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingEvent(item.event!);
-                        setEventModalOpen(true);
-                      }}
-                      aria-label={`Edit ${item.title}`}
-                      className="rounded-full p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-strong)] cursor-pointer"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                  )}
+                <div className="relative pl-6 space-y-4">
+                  {/* Vertical Connecting Line */}
+                  <span
+                    aria-hidden="true"
+                    className="absolute left-[11px] top-3 bottom-3 w-[2px] rounded-full bg-[var(--lavender)]/60"
+                  />
+
+                  {group.items.map((item) => (
+                    <div key={item.id} className="relative flex items-start justify-between gap-3">
+                      {/* Timeline Colored Dot */}
+                      <button
+                        type="button"
+                        disabled={!item.canToggle}
+                        onClick={() => {
+                          if (item.source === 'habit' && item.habit) {
+                            toggleHabitCompletion(item.habit.id, selectedDateKey);
+                          } else if (item.source === 'event' && item.event) {
+                            void toggleCalendarEvent(item.event.id);
+                          }
+                        }}
+                        aria-label={
+                          item.completed ? `Uncheck ${item.title}` : `Complete ${item.title}`
+                        }
+                        style={{
+                          backgroundColor: item.completed ? item.dotColor : 'var(--bg-card)',
+                          borderColor: item.dotColor,
+                        }}
+                        className={cn(
+                          'absolute -left-6 top-1 flex h-5.5 w-5.5 items-center justify-center rounded-full border-2 transition-transform cursor-pointer',
+                          item.completed && 'text-[#FFF9FC]',
+                          !item.canToggle && 'opacity-50 cursor-not-allowed'
+                        )}
+                      >
+                        {item.completed && <Check className="h-3 w-3" />}
+                      </button>
+
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-bold tabular-nums text-[var(--text-secondary)]">
+                            {item.displayTime}
+                          </span>
+                          {item.reminderTime && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--coral-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--coral-deep)]">
+                              <Bell className="h-2.5 w-2.5" />
+                              Reminder · {item.reminderTime}
+                            </span>
+                          )}
+                          {item.kind === 'deadline' && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-[var(--coral-soft)] px-2 py-0.5 text-[10px] font-bold text-[var(--coral-deep)]">
+                              <Flag className="h-2.5 w-2.5" />
+                              Deadline
+                            </span>
+                          )}
+                          {item.overdue && (
+                            <span className="rounded-full bg-[#FF686B] px-2 py-0.5 text-[10px] font-bold text-[#FFF9FC]">
+                              Overdue
+                            </span>
+                          )}
+                        </div>
+
+                        <p
+                          className={cn(
+                            'text-sm sm:text-base font-bold text-[var(--text-strong)]',
+                            item.completed && 'line-through text-[var(--text-muted)]'
+                          )}
+                        >
+                          {item.title}
+                        </p>
+
+                        {item.subtitle && (
+                          <p className="text-xs text-[var(--text-secondary)]">{item.subtitle}</p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {!item.completed && (
+                          <Link
+                            to={`/focus?title=${encodeURIComponent(item.title)}${
+                              item.habit ? `&habitId=${encodeURIComponent(item.habit.id)}` : ''
+                            }`}
+                            aria-label={`Focus on ${item.title}`}
+                            className="rounded-full p-1.5 text-[#762BEE] hover:bg-[var(--violet-soft)] transition-colors"
+                          >
+                            <Play className="h-3.5 w-3.5 fill-current" />
+                          </Link>
+                        )}
+                        {item.source === 'event' && item.event && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingEvent(item.event!);
+                              setEventModalOpen(true);
+                            }}
+                            aria-label={`Edit ${item.title}`}
+                            className="rounded-full p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-strong)] cursor-pointer"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
             ))}

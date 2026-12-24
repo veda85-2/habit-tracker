@@ -10,6 +10,7 @@ import {
 import {
   clampEndDateToToday,
   getDateRangeKeys,
+  getEffectiveArchiveCutoff,
   getTodayKey,
   isFutureDateKey,
   isHabitScheduledOnDate,
@@ -33,8 +34,37 @@ export function isHabitCompletedOnDate(
   return lookup.has(`${habitId}::${dateKey}`);
 }
 
-export function getScheduledHabitsForDate(habits: Habit[], dateKey: string): Habit[] {
-  return habits.filter((habit) => isHabitScheduledOnDate(habit, dateKey));
+export function getScheduledHabitsForDate(
+  habits: Habit[],
+  dateKey: string,
+  referenceDate: Date = new Date()
+): Habit[] {
+  return habits.filter((habit) => isHabitScheduledOnDate(habit, dateKey, referenceDate));
+}
+
+/**
+ * Returns habits active on `dateKey` plus (for past pre-archival dates only) any habit with a recorded
+ * completion on `dateKey` so historical completions before archival remain preserved without ever
+ * reintroducing archived habits onto today's calendar, future dates, or post-archival dates.
+ */
+export function getHabitsForDateWithHistory(
+  habits: Habit[],
+  lookup: Set<string>,
+  dateKey: string,
+  referenceDate: Date = new Date()
+): Habit[] {
+  const isFuture = isFutureDateKey(dateKey, referenceDate);
+  const todayKey = getTodayKey(referenceDate);
+  return habits.filter((habit) => {
+    const archiveCutoff = getEffectiveArchiveCutoff(habit, referenceDate);
+    if (archiveCutoff !== null && (dateKey >= archiveCutoff || dateKey >= todayKey)) {
+      return false;
+    }
+    return (
+      isHabitScheduledOnDate(habit, dateKey, referenceDate) ||
+      (!isFuture && lookup.has(`${habit.id}::${dateKey}`))
+    );
+  });
 }
 
 export function getDaySummary(
@@ -45,20 +75,25 @@ export function getDaySummary(
   lookupOverride?: Set<string>
 ): DaySummary {
   const lookup = lookupOverride ?? buildCompletionLookup(completions);
-  const scheduled = getScheduledHabitsForDate(habits, dateKey);
   const isFuture = isFutureDateKey(dateKey, referenceDate);
   const isToday = isTodayDateKey(dateKey, referenceDate);
+  const relevantHabits = getHabitsForDateWithHistory(
+    habits,
+    lookup,
+    dateKey,
+    referenceDate
+  );
 
   let completedCount = 0;
   if (!isFuture) {
-    for (const habit of scheduled) {
+    for (const habit of relevantHabits) {
       if (lookup.has(`${habit.id}::${dateKey}`)) {
         completedCount += 1;
       }
     }
   }
 
-  const scheduledCount = scheduled.length;
+  const scheduledCount = relevantHabits.length;
   const completionRate =
     isFuture || scheduledCount === 0
       ? 0
@@ -100,9 +135,10 @@ export function calculateHabitStreaks(
     };
   }
 
+  const effectiveArchiveDate = getEffectiveArchiveCutoff(habit, referenceDate);
   const endDateKey =
-    habit.archived && habit.archivedAt && habit.archivedAt <= todayKey
-      ? toDateKey(subDays(new Date(`${habit.archivedAt}T00:00:00`), 1))
+    effectiveArchiveDate && effectiveArchiveDate <= todayKey
+      ? toDateKey(subDays(new Date(`${effectiveArchiveDate}T00:00:00`), 1))
       : todayKey;
 
   if (endDateKey < habit.startDate) {

@@ -18,10 +18,11 @@ import { AnimeCompanion } from '../components/companion/AnimeCompanion';
 import { CompactMusicPlayer } from '../components/music/CompactMusicPlayer';
 import { WallpaperStage } from '../components/wallpaper/WallpaperStage';
 import { useApp } from '../contexts/AppContext';
+import { useAuth } from '../contexts/AuthContext';
 import { showBrowserNotification } from '../services/pushService';
 import { playAlarmSound } from '../services/soundService';
 import { cn } from '../utils/cn';
-import { getTodayKey, toDateKey } from '../utils/date';
+import { toDateKey } from '../utils/date';
 
 type TimerPhase = 'focus' | 'short-break' | 'long-break';
 
@@ -44,40 +45,120 @@ function formatClock(ms: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
+interface PersistedFocusTimerState {
+  phase: TimerPhase;
+  customMinutes: number;
+  durationMs: number;
+  remainingMs: number;
+  status: 'running' | 'paused';
+  endAtMs: number | null;
+  startedAt: string | null;
+  selectedHabitId: string;
+  customTaskName: string;
+}
+
+const FOCUS_TIMER_STORAGE_PREFIX = 'bloom_focus_timer_v1_';
+
+function readPersistedFocusTimer(scope: string): PersistedFocusTimerState | null {
+  try {
+    const raw = window.localStorage.getItem(`${FOCUS_TIMER_STORAGE_PREFIX}${scope}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedFocusTimerState>;
+    if (
+      (parsed.phase !== 'focus' && parsed.phase !== 'short-break' && parsed.phase !== 'long-break') ||
+      (parsed.status !== 'running' && parsed.status !== 'paused') ||
+      typeof parsed.durationMs !== 'number' ||
+      parsed.durationMs <= 0
+    ) {
+      return null;
+    }
+    return {
+      phase: parsed.phase,
+      customMinutes: typeof parsed.customMinutes === 'number' ? parsed.customMinutes : 25,
+      durationMs: parsed.durationMs,
+      remainingMs: typeof parsed.remainingMs === 'number' ? parsed.remainingMs : parsed.durationMs,
+      status: parsed.status,
+      endAtMs: typeof parsed.endAtMs === 'number' ? parsed.endAtMs : null,
+      startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : null,
+      selectedHabitId: typeof parsed.selectedHabitId === 'string' ? parsed.selectedHabitId : '',
+      customTaskName: typeof parsed.customTaskName === 'string' ? parsed.customTaskName : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedFocusTimer(scope: string, state: PersistedFocusTimerState | null): void {
+  try {
+    const key = `${FOCUS_TIMER_STORAGE_PREFIX}${scope}`;
+    if (!state) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, JSON.stringify(state));
+    }
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+}
+
 export function FocusPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const { supabaseConfigured, user } = useAuth();
   const {
     profile,
     habits,
     completions,
     focusSessions,
     companionProgression,
+    todayKey,
     toggleHabitCompletion,
     recordFocusSession,
     startPomodoroBreak,
     showToast,
   } = useApp();
 
+  const timerScope = supabaseConfigured && user?.id ? user.id : 'demo-local';
   const initialHabitParam = searchParams.get('habitId') ?? '';
   const initialTitleParam = searchParams.get('title') ?? '';
 
-  const [phase, setPhase] = useState<TimerPhase>('focus');
-  const [customMinutes, setCustomMinutes] = useState<number>(25);
-  const [durationMs, setDurationMs] = useState<number>(25 * 60_000);
-  const [remainingMs, setRemainingMs] = useState<number>(25 * 60_000);
-  const [status, setStatus] = useState<'idle' | 'running' | 'paused' | 'completed'>('idle');
+  const [savedSnapshot] = useState<PersistedFocusTimerState | null>(() =>
+    readPersistedFocusTimer(timerScope)
+  );
+
+  const [phase, setPhase] = useState<TimerPhase>(() => savedSnapshot?.phase ?? 'focus');
+  const [customMinutes, setCustomMinutes] = useState<number>(() => savedSnapshot?.customMinutes ?? 25);
+  const [durationMs, setDurationMs] = useState<number>(() => savedSnapshot?.durationMs ?? 25 * 60_000);
+  const [remainingMs, setRemainingMs] = useState<number>(() => {
+    if (!savedSnapshot) return 25 * 60_000;
+    if (savedSnapshot.status === 'running' && savedSnapshot.endAtMs) {
+      return Math.max(0, savedSnapshot.endAtMs - Date.now());
+    }
+    return Math.max(0, savedSnapshot.remainingMs);
+  });
+  const [status, setStatus] = useState<'idle' | 'running' | 'paused' | 'completed'>(() => {
+    if (!savedSnapshot) return 'idle';
+    if (savedSnapshot.status === 'running' && savedSnapshot.endAtMs) {
+      return savedSnapshot.endAtMs > Date.now() ? 'running' : 'running';
+    }
+    return savedSnapshot.status;
+  });
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
-  const [selectedHabitId, setSelectedHabitId] = useState<string>(initialHabitParam);
-  const [customTaskName, setCustomTaskName] = useState<string>(initialTitleParam);
+  const [selectedHabitId, setSelectedHabitId] = useState<string>(
+    () => (savedSnapshot ? savedSnapshot.selectedHabitId : initialHabitParam)
+  );
+  const [customTaskName, setCustomTaskName] = useState<string>(
+    () => (savedSnapshot ? savedSnapshot.customTaskName : initialTitleParam)
+  );
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [hideDistractions, setHideDistractions] = useState<boolean>(false);
 
-  const endAtRef = useRef<number | null>(null);
-  const startedAtRef = useRef<string | null>(null);
+  const endAtRef = useRef<number | null>(
+    savedSnapshot?.status === 'running' ? savedSnapshot.endAtMs : null
+  );
+  const startedAtRef = useRef<string | null>(savedSnapshot?.startedAt ?? null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  const todayKey = getTodayKey();
   const activeHabits = useMemo(() => habits.filter((h) => !h.archived), [habits]);
 
   const todayCompletedCount = useMemo(
@@ -107,6 +188,7 @@ export function FocusPage() {
   const finishSession = useCallback(
     (logToHistory = true) => {
       endAtRef.current = null;
+      writePersistedFocusTimer(timerScope, null);
       setRemainingMs(0);
       setStatus('completed');
 
@@ -136,6 +218,7 @@ export function FocusPage() {
       startedAtRef.current = null;
     },
     [
+      timerScope,
       phase,
       durationMs,
       selectedHabitId,
@@ -145,6 +228,33 @@ export function FocusPage() {
       profile.companionName,
     ]
   );
+
+  useEffect(() => {
+    if (status === 'running' || status === 'paused') {
+      writePersistedFocusTimer(timerScope, {
+        phase,
+        customMinutes,
+        durationMs,
+        remainingMs,
+        status,
+        endAtMs: endAtRef.current,
+        startedAt: startedAtRef.current,
+        selectedHabitId,
+        customTaskName,
+      });
+    } else {
+      writePersistedFocusTimer(timerScope, null);
+    }
+  }, [
+    timerScope,
+    phase,
+    customMinutes,
+    durationMs,
+    remainingMs,
+    status,
+    selectedHabitId,
+    customTaskName,
+  ]);
 
   useEffect(() => {
     if (status !== 'running') return;
@@ -206,22 +316,46 @@ export function FocusPage() {
     if (!startedAtRef.current || status === 'completed' || status === 'idle') {
       startedAtRef.current = new Date().toISOString();
     }
-    endAtRef.current = Date.now() + baseMs;
+    const nextEndAt = Date.now() + baseMs;
+    endAtRef.current = nextEndAt;
+    writePersistedFocusTimer(timerScope, {
+      phase,
+      customMinutes,
+      durationMs,
+      remainingMs: baseMs,
+      status: 'running',
+      endAtMs: nextEndAt,
+      startedAt: startedAtRef.current,
+      selectedHabitId,
+      customTaskName,
+    });
     setRemainingMs(baseMs);
     setStatus('running');
   };
 
   const handlePause = () => {
-    if (endAtRef.current !== null) {
-      setRemainingMs(Math.max(0, endAtRef.current - Date.now()));
-    }
+    const nextRemaining =
+      endAtRef.current !== null ? Math.max(0, endAtRef.current - Date.now()) : remainingMs;
     endAtRef.current = null;
+    writePersistedFocusTimer(timerScope, {
+      phase,
+      customMinutes,
+      durationMs,
+      remainingMs: nextRemaining,
+      status: 'paused',
+      endAtMs: null,
+      startedAt: startedAtRef.current,
+      selectedHabitId,
+      customTaskName,
+    });
+    setRemainingMs(nextRemaining);
     setStatus('paused');
   };
 
   const handleEndOrReset = () => {
     endAtRef.current = null;
     startedAtRef.current = null;
+    writePersistedFocusTimer(timerScope, null);
     setRemainingMs(durationMs);
     setStatus('idle');
   };

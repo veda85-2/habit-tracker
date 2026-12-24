@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import {
   ArrowRight,
@@ -20,6 +20,7 @@ import { Button } from '../components/ui/Button';
 import { WallpaperStage } from '../components/wallpaper/WallpaperStage';
 import { useAuth } from '../contexts/AuthContext';
 import { DEFAULT_WALLPAPER_PREFERENCES } from '../services/wallpaperCatalog';
+import { parseOAuthCallbackParams } from '../utils/authCallback';
 import { cn } from '../utils/cn';
 
 const PREVIEW_HABITS = [
@@ -34,6 +35,20 @@ export function LandingPage() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [previewChecked, setPreviewChecked] = useState<string[]>(['p1']);
   const [previewTab, setPreviewTab] = useState<'today' | 'journal'>('today');
+
+  useEffect(() => {
+    if (!supabaseConfigured || typeof window === 'undefined') return;
+    const parsed = parseOAuthCallbackParams(window.location.href);
+    if (!parsed.hasOAuthPayload) return;
+
+    const search = window.location.search;
+    const hash = window.location.hash;
+    if (parsed.type === 'recovery') {
+      navigate(`/auth/reset-password${search}${hash}`, { replace: true });
+      return;
+    }
+    navigate(`/auth/callback${search}${hash}`, { replace: true });
+  }, [supabaseConfigured, navigate]);
 
   const togglePreviewHabit = (id: string) => {
     setPreviewChecked((prev) =>

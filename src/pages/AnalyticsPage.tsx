@@ -15,6 +15,7 @@ import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { EmptyState } from '../components/ui/EmptyState';
 import { useApp } from '../contexts/AppContext';
+import { useAuth } from '../contexts/AuthContext';
 import {
   calculateOverallStreaks,
   getCategoryBreakdown,
@@ -23,29 +24,32 @@ import {
 } from '../services/analyticsService';
 import { cn } from '../utils/cn';
 import { CATEGORY_DEFAULT_COLOR, HABIT_COLOR_TOKENS, getHabitIconComponent } from '../utils/colors';
+import { fromDateKey } from '../utils/date';
 
 export function AnalyticsPage() {
-  const { habits, completions, resetDemoWorkspace } = useApp();
+  const { habits, completions, todayKey, resetDemoWorkspace } = useApp();
+  const { supabaseConfigured } = useAuth();
   const [range, setRange] = useState<'7d' | '30d'>('7d');
+  const referenceDate = useMemo(() => fromDateKey(todayKey), [todayKey]);
 
   const trendData = useMemo(
-    () => getRecentDaysTrend(habits, completions, range === '7d' ? 7 : 30),
-    [habits, completions, range]
+    () => getRecentDaysTrend(habits, completions, range === '7d' ? 7 : 30, referenceDate),
+    [habits, completions, range, referenceDate]
   );
 
   const overallStreaks = useMemo(
-    () => calculateOverallStreaks(habits, completions),
-    [habits, completions]
+    () => calculateOverallStreaks(habits, completions, referenceDate),
+    [habits, completions, referenceDate]
   );
 
   const habitItems = useMemo(
-    () => getHabitAnalyticsList(habits, completions),
-    [habits, completions]
+    () => getHabitAnalyticsList(habits, completions, referenceDate),
+    [habits, completions, referenceDate]
   );
 
   const categories = useMemo(
-    () => getCategoryBreakdown(habits, completions),
-    [habits, completions]
+    () => getCategoryBreakdown(habits, completions, referenceDate),
+    [habits, completions, referenceDate]
   );
 
   const overallRate = useMemo(() => {
@@ -82,9 +86,11 @@ export function AnalyticsPage() {
                   Add your first habit
                 </Button>
               </Link>
-              <Button variant="secondary" size="sm" onClick={resetDemoWorkspace}>
-                Load sample data
-              </Button>
+              {!supabaseConfigured && (
+                <Button variant="secondary" size="sm" onClick={resetDemoWorkspace}>
+                  Load sample data
+                </Button>
+              )}
             </div>
           }
         />

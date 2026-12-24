@@ -19,7 +19,7 @@ import {
   type TimeOfDay,
 } from '../types';
 import { cn } from '../utils/cn';
-import { getTodayKey, isHabitScheduledOnDate } from '../utils/date';
+import { fromDateKey, isHabitScheduledOnDate } from '../utils/date';
 import {
   compareHabitsChronologically,
   normalizeHabitTitle,
@@ -29,6 +29,7 @@ export function HabitsPage() {
   const {
     habits,
     completions,
+    todayKey,
     createHabit,
     editHabit,
     deleteHabit,
@@ -45,8 +46,12 @@ export function HabitsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingHabit, setEditingHabit] = useState<Habit | null>(null);
   const [deletingHabit, setDeletingHabit] = useState<Habit | null>(null);
+  const [archiveConfirm, setArchiveConfirm] = useState<{
+    habit: Habit;
+    action: 'archive' | 'restore';
+  } | null>(null);
 
-  const todayKey = getTodayKey();
+  const referenceDate = useMemo(() => fromDateKey(todayKey), [todayKey]);
   const lookup = useMemo(() => buildCompletionLookup(completions), [completions]);
 
   const activeCount = useMemo(() => habits.filter((h) => !h.archived).length, [habits]);
@@ -91,11 +96,11 @@ export function HabitsPage() {
       tab === 'active'
         ? filteredHabits.filter(
             (h) =>
-              isHabitScheduledOnDate(h, todayKey) &&
+              isHabitScheduledOnDate(h, todayKey, referenceDate) &&
               isHabitCompletedOnDate(lookup, h.id, todayKey)
           )
         : [],
-    [tab, filteredHabits, todayKey, lookup]
+    [tab, filteredHabits, todayKey, referenceDate, lookup]
   );
 
   const visibleMainHabits = useMemo(() => {
@@ -261,17 +266,19 @@ export function HabitsPage() {
           {visibleMainHabits.length > 0 && (
             <div className="space-y-2.5">
               {visibleMainHabits.map((habit) => {
-                const stats = calculateHabitStreaks(habit, lookup);
-                const scheduledToday = !habit.archived && isHabitScheduledOnDate(habit, todayKey);
+                const stats = calculateHabitStreaks(habit, lookup, referenceDate);
+                const scheduledToday =
+                  !habit.archived && isHabitScheduledOnDate(habit, todayKey, referenceDate);
                 const doneToday =
                   scheduledToday && isHabitCompletedOnDate(lookup, habit.id, todayKey);
 
                 return (
-                  <HabitRow
+                    <HabitRow
                     key={habit.id}
                     habit={habit}
                     canToggle={scheduledToday}
                     completed={doneToday}
+                    showQuickArchiveAction
                     currentStreak={stats.currentStreak}
                     completionRate={stats.completionRate}
                     onToggle={
@@ -282,7 +289,10 @@ export function HabitsPage() {
                       setModalOpen(true);
                     }}
                     onArchiveToggle={() =>
-                      habit.archived ? restoreHabit(habit.id) : archiveHabit(habit.id)
+                      setArchiveConfirm({
+                        habit,
+                        action: habit.archived ? 'restore' : 'archive',
+                      })
                     }
                     onDelete={() => setDeletingHabit(habit)}
                   />
@@ -314,13 +324,14 @@ export function HabitsPage() {
               {showCompletedToday && (
                 <div className="space-y-2.5">
                   {activeCompletedToday.map((habit) => {
-                    const stats = calculateHabitStreaks(habit, lookup);
+                    const stats = calculateHabitStreaks(habit, lookup, referenceDate);
                     return (
                       <HabitRow
                         key={habit.id}
                         habit={habit}
                         canToggle
                         completed
+                        showQuickArchiveAction
                         currentStreak={stats.currentStreak}
                         completionRate={stats.completionRate}
                         onToggle={() => toggleHabitCompletion(habit.id, todayKey)}
@@ -328,7 +339,12 @@ export function HabitsPage() {
                           setEditingHabit(habit);
                           setModalOpen(true);
                         }}
-                        onArchiveToggle={() => archiveHabit(habit.id)}
+                        onArchiveToggle={() =>
+                          setArchiveConfirm({
+                            habit,
+                            action: 'archive',
+                          })
+                        }
                         onDelete={() => setDeletingHabit(habit)}
                       />
                     );
@@ -353,6 +369,29 @@ export function HabitsPage() {
             await editHabit(editingHabit.id, draft);
           } else {
             await createHabit(draft);
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(archiveConfirm)}
+        onClose={() => setArchiveConfirm(null)}
+        title={archiveConfirm?.action === 'restore' ? 'Restore habit?' : 'Archive habit?'}
+        description={
+          archiveConfirm
+            ? archiveConfirm.action === 'restore'
+              ? `Restore "${archiveConfirm.habit.title}" to your active habits, today's checklist, and upcoming schedule?`
+              : `Archive "${archiveConfirm.habit.title}"? It will be hidden from today's checklist, upcoming reminders, and future dates while preserving past completion history.`
+            : ''
+        }
+        confirmLabel={archiveConfirm?.action === 'restore' ? 'Restore habit' : 'Archive habit'}
+        danger={false}
+        onConfirm={() => {
+          if (!archiveConfirm) return;
+          if (archiveConfirm.action === 'restore') {
+            void restoreHabit(archiveConfirm.habit.id);
+          } else {
+            void archiveHabit(archiveConfirm.habit.id);
           }
         }}
       />

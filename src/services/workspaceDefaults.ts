@@ -1,5 +1,17 @@
-import type { CompanionSettings, ThemeId, UserProfile } from '../types';
+import type {
+  CompanionSettings,
+  ProfileGender,
+  ProgressiveRoomTheme,
+  ThemeId,
+  UserProfile,
+} from '../types';
 import { DEFAULT_WALLPAPER_PREFERENCES } from './wallpaperCatalog';
+
+export function resolveDefaultRoomThemeForGender(
+  gender: ProfileGender
+): ProgressiveRoomTheme {
+  return gender === 'male' ? 'astronomy' : 'floral';
+}
 
 export const DEFAULT_COMPANION_SETTINGS: CompanionSettings = {
   visible: true,
@@ -32,6 +44,10 @@ export function createEmptyUserProfile(
     personalGoals: [],
     focusCategories: [],
     onboardingCompleted,
+    profileGender: 'unspecified',
+    roomTheme: 'floral',
+    roomUnlockedStage: 1,
+    roomSuccessfulDays: 0,
     theme: 'violet',
     darkMode: false,
     companionName: 'Mira',

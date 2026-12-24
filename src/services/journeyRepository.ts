@@ -683,7 +683,7 @@ export async function awardXpRpc(
   });
   if (error) {
     if (isMissingSchemaError(error)) return null;
-    return null;
+    throw new Error(error.message);
   }
   const row = Array.isArray(data) ? data[0] : data;
   if (!row) return null;
@@ -704,7 +704,8 @@ export async function revokeXpRpc(
     p_source_key: sourceKey,
   });
   if (error) {
-    return null;
+    if (isMissingSchemaError(error)) return null;
+    throw new Error(error.message);
   }
   const row = Array.isArray(data) ? data[0] : data;
   if (!row) return null;

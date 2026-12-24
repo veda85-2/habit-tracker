@@ -67,6 +67,126 @@ export function getCalendarEventSortKey(event: CalendarEvent): string {
   return event.kind === 'deadline' ? '23:59' : '08:00';
 }
 
+export type TimelinePeriod = 'Morning' | 'Afternoon' | 'Evening' | 'Anytime';
+
+/**
+ * Assigns a timeline activity (habit or calendar event) to a clear time-of-day group.
+ */
+export function getTimelinePeriodBucket(
+  sortTime: string,
+  timeOfDay?: TimeOfDay,
+  isUntimed?: boolean
+): TimelinePeriod {
+  if (isUntimed) {
+    if (timeOfDay === 'Morning' || timeOfDay === 'Afternoon' || timeOfDay === 'Evening') {
+      return timeOfDay;
+    }
+    return 'Anytime';
+  }
+  if (sortTime < '12:00') return 'Morning';
+  if (sortTime < '17:00') return 'Afternoon';
+  if (sortTime >= '23:45') return 'Anytime';
+  return 'Evening';
+}
+
+/**
+ * Determines whether an incomplete habit scheduled for today has passed its window
+ * according to the user's current local HH:mm time.
+ */
+export function isHabitOverdueToday(habit: Habit, currentTimeHHmm: string): boolean {
+  if (habit.scheduledTime) {
+    return habit.scheduledTime < currentTimeHHmm;
+  }
+  if (habit.timeOfDay === 'Morning') {
+    return currentTimeHHmm >= '12:00';
+  }
+  if (habit.timeOfDay === 'Afternoon') {
+    return currentTimeHHmm >= '17:00';
+  }
+  return false;
+}
+
+export function isCalendarEventOverdueToday(
+  event: CalendarEvent,
+  currentTimeHHmm: string
+): boolean {
+  if (!event.startTime) return false;
+  return event.startTime < currentTimeHHmm;
+}
+
+export interface DashboardHighlightTask {
+  title: string;
+  time: string;
+  habitId?: string;
+  isOverdue: boolean;
+  overdueCount: number;
+}
+
+/**
+ * Selects the hero focus task from today's incomplete habits & events using live local time.
+ * Always prioritizes upcoming items (>= currentTimeHHmm) before falling back to overdue items.
+ */
+export function selectDashboardHighlightTask(
+  pendingHabits: Habit[],
+  todayEvents: CalendarEvent[],
+  currentTimeHHmm: string
+): DashboardHighlightTask | null {
+  interface Candidate {
+    title: string;
+    time: string;
+    sortKey: string;
+    habitId?: string;
+    isOverdue: boolean;
+    isAnytime: boolean;
+  }
+
+  const habitCandidates: Candidate[] = pendingHabits.map((h) => ({
+    title: h.title,
+    time: getHabitScheduleLabel(h),
+    sortKey: getHabitChronologicalKey(h),
+    habitId: h.id,
+    isOverdue: isHabitOverdueToday(h, currentTimeHHmm),
+    isAnytime: !h.scheduledTime && h.timeOfDay === 'Anytime',
+  }));
+
+  const eventCandidates: Candidate[] = todayEvents
+    .filter((e) => !e.completed)
+    .map((e) => ({
+      title: e.title,
+      time: e.startTime ? formatClockLabel(e.startTime) : e.kind === 'deadline' ? 'Deadline today' : 'Today',
+      sortKey: getCalendarEventSortKey(e),
+      habitId: e.linkedHabitId,
+      isOverdue: isCalendarEventOverdueToday(e, currentTimeHHmm),
+      isAnytime: !e.startTime,
+    }));
+
+  const all = [...habitCandidates, ...eventCandidates];
+  if (all.length === 0) return null;
+
+  const upcomingTimed = all
+    .filter((c) => !c.isOverdue && !c.isAnytime)
+    .sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+
+  const upcomingFlexible = all
+    .filter((c) => !c.isOverdue && c.isAnytime)
+    .sort((a, b) => a.title.localeCompare(b.title));
+
+  const overdueItems = all
+    .filter((c) => c.isOverdue)
+    .sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+
+  const chosen = upcomingTimed[0] ?? upcomingFlexible[0] ?? overdueItems[0];
+  if (!chosen) return null;
+
+  return {
+    title: chosen.title,
+    time: chosen.time,
+    habitId: chosen.habitId,
+    isOverdue: chosen.isOverdue,
+    overdueCount: overdueItems.length,
+  };
+}
+
 /**
  * Preferred schedule label (never conflated with reminder bell time).
  */

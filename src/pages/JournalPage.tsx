@@ -26,12 +26,13 @@ import { filterJournalEntries } from '../services/journalService';
 import { isValidSixDigitPin } from '../services/securityService';
 import { MOOD_OPTIONS, type JournalEntry, type MoodType } from '../types';
 import { cn } from '../utils/cn';
-import { formatReadableDate, fromDateKey, getTodayKey } from '../utils/date';
+import { formatReadableDate, fromDateKey } from '../utils/date';
 
 export function JournalPage() {
   const {
     profile,
     journalEntries,
+    todayKey,
     saveJournalEntry,
     deleteJournalEntry,
     security,
@@ -44,7 +45,6 @@ export function JournalPage() {
   const [unlockError, setUnlockError] = useState('');
   const [unlocking, setUnlocking] = useState(false);
 
-  const todayKey = getTodayKey();
   const [editingEntry, setEditingEntry] = useState<JournalEntry | null>(null);
   const [date, setDate] = useState<string>(todayKey);
   const [title, setTitle] = useState('');
@@ -56,18 +56,18 @@ export function JournalPage() {
   const [achievementList, setAchievementList] = useState<string[]>([]);
 
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
-  const hydratedInitialRef = useRef(false);
+  const hydratedEntryIdRef = useRef<string | null>(null);
   const dirtyRef = useRef(false);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [moodFilter, setMoodFilter] = useState<MoodType | 'All'>('All');
   const [deletingEntry, setDeletingEntry] = useState<JournalEntry | null>(null);
 
-  // Hydrate today's existing entry once on mount so the user can pick up writing seamlessly
+  // Hydrate today's existing entry automatically once remote entries arrive, unless user already started typing
   useEffect(() => {
-    if (hydratedInitialRef.current) return;
+    if (dirtyRef.current) return;
     const todayEntry = journalEntries.find((e) => e.date === todayKey);
-    if (todayEntry) {
+    if (todayEntry && hydratedEntryIdRef.current !== todayEntry.id) {
       setEditingEntry(todayEntry);
       setDate(todayEntry.date);
       setTitle(todayEntry.title ?? '');
@@ -76,8 +76,8 @@ export function JournalPage() {
       setGratitudeList(todayEntry.gratitude ?? []);
       setAchievementList(todayEntry.achievements ?? []);
       setSaveState('saved');
+      hydratedEntryIdRef.current = todayEntry.id;
     }
-    hydratedInitialRef.current = true;
   }, [journalEntries, todayKey]);
 
   // Debounced automatic saving while writing
@@ -262,6 +262,35 @@ export function JournalPage() {
   };
 
   const moodVisual = getJournalMoodVisual(mood);
+  const handleFlushSave = async () => {
+    if (
+      !title.trim() &&
+      !reflection.trim() &&
+      gratitudeList.length === 0 &&
+      achievementList.length === 0
+    ) {
+      return;
+    }
+    setSaveState('saving');
+    const saved = await saveJournalEntry(
+      {
+        date,
+        title,
+        mood,
+        reflection,
+        gratitude: gratitudeList,
+        achievements: achievementList,
+      },
+      editingEntry?.id
+    );
+    if (saved) {
+      setEditingEntry(saved);
+      hydratedEntryIdRef.current = saved.id;
+      dirtyRef.current = false;
+      setSaveState('saved');
+    }
+  };
+
   const formattedTopDate = format(fromDateKey(date), 'EEEE, d MMM');
 
   const getMoodAccent = (m: MoodType) =>
@@ -294,6 +323,15 @@ export function JournalPage() {
               <span>{saveState === 'saving' ? 'Saving...' : 'Saved'}</span>
             </span>
           )}
+
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => void handleFlushSave()}
+            disabled={saveState === 'saved'}
+          >
+            Save
+          </Button>
 
           {security.journalPinHash && (
             <Button

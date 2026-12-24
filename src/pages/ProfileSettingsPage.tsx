@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import {
   Bell,
   Check,
+  Download,
   Image as ImageIcon,
   Layers,
   LayoutGrid,
@@ -15,7 +16,7 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AnimeCompanion } from '../components/companion/AnimeCompanion';
 import { WallpaperSettingsSection } from '../components/personalization/WallpaperSettingsSection';
 import { ReminderSettingsSection } from '../components/reminders/ReminderSettingsSection';
@@ -26,10 +27,15 @@ import { ConfirmDialog } from '../components/ui/ConfirmDialog';
 import { InputField, TextAreaField } from '../components/ui/Input';
 import { useApp } from '../contexts/AppContext';
 import { useAuth } from '../contexts/AuthContext';
+import { applyAppUpdate, promptInstallApp, usePwa } from '../lib/pwa';
 import { getNativePlatformCapabilities } from '../services/integrations/nativeBridge';
+import { PROGRESSIVE_ROOM_THEMES } from '../services/roomProgression';
+import { resolveDefaultRoomThemeForGender } from '../services/workspaceDefaults';
 import type {
   CompanionPosition,
   DashboardVisibility,
+  ProfileGender,
+  ProgressiveRoomTheme,
   ReminderPersonality,
   ThemeId,
 } from '../types';
@@ -79,8 +85,10 @@ const PERSONALITY_OPTIONS: { id: ReminderPersonality; label: string; desc: strin
 
 export function ProfileSettingsPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const {
     profile,
+    roomProgression,
     updateProfile,
     updateCompanionSettings,
     setTheme,
@@ -90,12 +98,34 @@ export function ProfileSettingsPage() {
     triggerCompanionBurst,
   } = useApp();
   const { isDemoMode, supabaseConfigured, exitSession } = useAuth();
+  const pwa = usePwa();
 
-  const [activeTab, setActiveTab] = useState<SettingsTab>('personalization');
+  const tabParam = searchParams.get('tab');
+  const initialTab: SettingsTab =
+    tabParam === 'wallpapers' ||
+    tabParam === 'reminders' ||
+    tabParam === 'security' ||
+    tabParam === 'integrations'
+      ? tabParam
+      : 'personalization';
+
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const [preferredName, setPreferredName] = useState(profile.preferredName);
   const [companionName, setCompanionName] = useState(profile.companionName);
   const [bio, setBio] = useState(profile.bio);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+
+  useEffect(() => {
+    if (
+      tabParam === 'personalization' ||
+      tabParam === 'wallpapers' ||
+      tabParam === 'reminders' ||
+      tabParam === 'security' ||
+      tabParam === 'integrations'
+    ) {
+      setActiveTab(tabParam);
+    }
+  }, [tabParam]);
 
   // Keep local draft synced when profile loads or demo workspace resets (FUNC-4)
   useEffect(() => {
@@ -163,7 +193,10 @@ export function ProfileSettingsPage() {
               role="tab"
               aria-selected={active}
               type="button"
-              onClick={() => setActiveTab(t.id)}
+              onClick={() => {
+                setActiveTab(t.id);
+                setSearchParams({ tab: t.id }, { replace: true });
+              }}
               className={cn(
                 'inline-flex shrink-0 items-center gap-2 rounded-full px-4 py-2 text-xs sm:text-sm font-semibold transition-all cursor-pointer',
                 active
@@ -235,6 +268,108 @@ export function ProfileSettingsPage() {
                 </Button>
               </div>
             </form>
+
+            {/* Progressive My Room Theme & Profile Sanctuary */}
+            <div className="border-t border-[var(--border-warm)] pt-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="block text-xs font-semibold tracking-wide text-[var(--text-secondary)]">
+                    My Room sanctuary &amp; companion
+                  </span>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Switch rooms anytime without losing your unlocked stage (Stage {roomProgression.unlockedStage} · {roomProgression.successfulDays} successful days).
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'female', label: 'Female', hint: 'Pairs Floral sanctuary' },
+                    { id: 'male', label: 'Male', hint: 'Pairs Astronomy sanctuary' },
+                    { id: 'unspecified', label: 'Unspecified', hint: 'Keep custom choice' },
+                  ] as Array<{ id: ProfileGender; label: string; hint: string }>
+                ).map((opt) => {
+                  const selected = profile.profileGender === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => {
+                        const nextTheme =
+                          opt.id === 'unspecified'
+                            ? profile.roomTheme
+                            : resolveDefaultRoomThemeForGender(opt.id);
+                        void updateProfile({
+                          profileGender: opt.id,
+                          roomTheme: nextTheme,
+                        });
+                        showToast({
+                          title: `Updated room preference`,
+                          description: PROGRESSIVE_ROOM_THEMES[nextTheme].name,
+                          variant: 'sage',
+                        });
+                      }}
+                      className={cn(
+                        'rounded-2xl border px-3.5 py-2.5 text-left transition-all cursor-pointer',
+                        selected
+                          ? 'border-[#762BEE] bg-[var(--violet-soft)]/60 ring-1 ring-[#762BEE]/40'
+                          : 'border-[var(--border-warm)] bg-[var(--bg-card)] hover:bg-[var(--bg-subtle)]/50'
+                      )}
+                    >
+                      <p className="text-xs sm:text-sm font-bold text-[var(--text-strong)]">{opt.label}</p>
+                      <p className="text-[11px] text-[var(--text-secondary)]">{opt.hint}</p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {(['floral', 'astronomy'] as ProgressiveRoomTheme[]).map((themeId) => {
+                  const def = PROGRESSIVE_ROOM_THEMES[themeId];
+                  const active = profile.roomTheme === themeId;
+                  return (
+                    <button
+                      key={themeId}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => {
+                        void updateProfile({ roomTheme: themeId });
+                        showToast({
+                          title: `My Room: ${def.name}`,
+                          description: `Stage ${roomProgression.unlockedStage} (${roomProgression.stageMeta.title}) preserved`,
+                          variant: 'sage',
+                        });
+                      }}
+                      className={cn(
+                        'group overflow-hidden rounded-2xl border text-left transition-all cursor-pointer',
+                        active
+                          ? 'border-[#762BEE] ring-2 ring-[#762BEE]/45 bg-[var(--violet-soft)]/45'
+                          : 'border-[var(--border-warm)] bg-[var(--bg-card)] hover:border-[#762BEE]/35'
+                      )}
+                    >
+                      <div className="relative aspect-[16/9] w-full overflow-hidden bg-[#160D30]">
+                        <img
+                          src={def.stageImages[roomProgression.unlockedStage]}
+                          alt={`${def.name} stage ${roomProgression.unlockedStage}`}
+                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                        />
+                        {active && (
+                          <span className="absolute top-2 right-2 inline-flex items-center gap-1 rounded-full bg-[#762BEE] px-2.5 py-0.5 text-[10px] font-bold text-[#FFF9FC] shadow">
+                            <Check className="h-3 w-3" /> Active
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-3 space-y-0.5">
+                        <p className="text-xs sm:text-sm font-bold text-[var(--text-strong)]">{def.name}</p>
+                        <p className="text-[11px] text-[var(--text-secondary)]">{def.subtitle}</p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             {/* Companion Visibility & Position Controls */}
             <div className="border-t border-[var(--border-warm)] pt-4 space-y-3">
@@ -435,6 +570,76 @@ export function ProfileSettingsPage() {
                 ))}
               </div>
             </div>
+          </Card>
+
+          {/* Install Bloom App Card */}
+          <Card padding="md" className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-[var(--violet-soft)] text-[#762BEE]">
+                  <Download className="h-4.5 w-4.5" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="font-editorial text-lg sm:text-xl font-bold text-[var(--text-strong)]">
+                    Install Bloom App
+                  </h2>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    {pwa.isStandalone
+                      ? 'Running as a standalone installed app on this device.'
+                      : 'Install Bloom to your home screen or desktop for full-screen focus and offline launch.'}
+                  </p>
+                </div>
+              </div>
+
+              {pwa.isStandalone ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--violet-soft)] px-3 py-1 text-xs font-bold text-[#762BEE]">
+                  <Check className="h-3.5 w-3.5" />
+                  Installed
+                </span>
+              ) : pwa.canInstall ? (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={async () => {
+                    const outcome = await promptInstallApp();
+                    if (outcome === 'accepted') {
+                      showToast({
+                        title: 'Installing Bloom',
+                        description: 'Look for Bloom on your home screen or app launcher.',
+                        variant: 'sage',
+                      });
+                    }
+                  }}
+                  leftIcon={<Download className="h-3.5 w-3.5" />}
+                >
+                  Install App
+                </Button>
+              ) : null}
+            </div>
+
+            {!pwa.isStandalone && !pwa.canInstall && (
+              <div className="rounded-2xl bg-[var(--bg-subtle)]/55 px-4 py-3 text-xs leading-relaxed text-[var(--text-secondary)]">
+                In Chrome or Edge, tap the install icon in the address bar or browser menu (<strong className="text-[var(--text-strong)]">Install Bloom</strong>). On iPhone/iPad Safari, tap <strong className="text-[var(--text-strong)]">Share → Add to Home Screen</strong>.
+              </div>
+            )}
+
+            {pwa.needRefresh && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#762BEE]/25 bg-[var(--violet-soft)]/70 px-4 py-2.5 text-xs">
+                <span className="font-semibold text-[var(--violet-deep)]">
+                  An app update is downloaded and ready.
+                </span>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() => void applyAppUpdate()}
+                  leftIcon={<RefreshCw className="h-3.5 w-3.5" />}
+                >
+                  Refresh to update
+                </Button>
+              </div>
+            )}
           </Card>
         </div>
       )}

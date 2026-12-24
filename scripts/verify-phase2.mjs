@@ -607,6 +607,601 @@ async function run() {
       assert.ok(fs.existsSync(path.join(rootDir, rel)), `Missing extracted anime PNG asset: ${rel}`);
     }
 
+    console.log('4. Verifying Google OAuth callback, routing, metadata extraction & Security PIN lock rules...');
+    const { parseOAuthCallbackParams, formatOAuthErrorMessage } = await server.ssrLoadModule(
+      '/src/utils/authCallback.ts'
+    );
+    const pkceCb = parseOAuthCallbackParams(
+      'https://bloom.app/auth/callback?code=abc-123&sb_flow_id=flow_xyz'
+    );
+    assert.equal(pkceCb.code, 'abc-123');
+    assert.equal(pkceCb.hasOAuthPayload, true);
+    const implicitCb = parseOAuthCallbackParams(
+      'https://bloom.app/auth/callback#access_token=tok&refresh_token=ref'
+    );
+    assert.equal(implicitCb.accessToken, 'tok');
+    assert.equal(implicitCb.refreshToken, 'ref');
+    assert.equal(implicitCb.hasOAuthPayload, true);
+    const deniedCb = parseOAuthCallbackParams(
+      'https://bloom.app/auth/callback?error=access_denied&error_description=User+cancelled'
+    );
+    assert.equal(deniedCb.error, 'access_denied');
+    assert.match(formatOAuthErrorMessage(deniedCb), /cancelled/i);
+
+    const { resolveAuthenticatedDisplayName, resolveAuthenticatedEmail } =
+      await server.ssrLoadModule('/src/services/supabaseRepository.ts');
+    const googleUser = {
+      email: 'rupali@gmail.com',
+      user_metadata: { name: 'Rupali Sharma' },
+      identities: [{ identity_data: { given_name: 'Rupali', full_name: 'Rupali Sharma' } }],
+    };
+    assert.equal(resolveAuthenticatedDisplayName(googleUser), 'Rupali Sharma');
+    assert.equal(resolveAuthenticatedEmail(googleUser), 'rupali@gmail.com');
+
+    const { resolveProtectedRouteDecision: resolveOAuthRouteDecision } = await server.ssrLoadModule(
+      '/src/utils/routing.ts'
+    );
+    assert.equal(
+      resolveOAuthRouteDecision({
+        supabaseConfigured: true,
+        authStatus: 'loading',
+        routeKind: 'app',
+        profileStatus: 'idle',
+        currentUserId: null,
+        loadedUserId: null,
+        onboardingCompleted: false,
+      }),
+      'loading'
+    );
+    assert.equal(
+      resolveOAuthRouteDecision({
+        supabaseConfigured: true,
+        authStatus: 'authenticated',
+        routeKind: 'app',
+        profileStatus: 'ready',
+        currentUserId: 'u-google-1',
+        loadedUserId: 'u-google-1',
+        onboardingCompleted: false,
+      }),
+      'redirect-onboarding'
+    );
+    assert.equal(
+      resolveOAuthRouteDecision({
+        supabaseConfigured: true,
+        authStatus: 'authenticated',
+        routeKind: 'onboarding',
+        profileStatus: 'ready',
+        currentUserId: 'u-google-1',
+        loadedUserId: 'u-google-1',
+        onboardingCompleted: true,
+      }),
+      'redirect-dashboard'
+    );
+
+    const {
+      getActiveLockCapabilities,
+      evaluateBackgroundReturnLock,
+      evaluateInactivityLock,
+    } = await server.ssrLoadModule('/src/utils/securityLock.ts');
+
+    const disabledPinSettings = {
+      appPinHash: null,
+      journalPinHash: null,
+      autoLockMinutes: 5,
+      lockOnBackground: true,
+      biometricEnabled: false,
+      biometricCredentialId: null,
+    };
+    const disabledCaps = getActiveLockCapabilities(disabledPinSettings);
+    assert.equal(disabledCaps.hasAnyPin, false);
+    assert.equal(disabledCaps.needsBackgroundWatcher, false);
+    assert.equal(disabledCaps.needsInactivityWatcher, false);
+    assert.deepEqual(
+      evaluateBackgroundReturnLock({
+        security: disabledPinSettings,
+        wasHidden: true,
+        visibilityState: 'visible',
+      }),
+      { lockApp: false, lockJournal: false }
+    );
+    assert.deepEqual(
+      evaluateInactivityLock({
+        security: disabledPinSettings,
+        lastActivityAt: 0,
+        now: 999_999,
+        isAppLocked: false,
+        isJournalUnlocked: true,
+      }),
+      { lockApp: false, lockJournal: false }
+    );
+
+    const enabledPinSettings = {
+      ...disabledPinSettings,
+      appPinHash: { hashHex: 'h', saltHex: 's' },
+    };
+    const enabledCaps = getActiveLockCapabilities(enabledPinSettings);
+    assert.equal(enabledCaps.hasAnyPin, true);
+    assert.equal(enabledCaps.needsBackgroundWatcher, true);
+    assert.equal(enabledCaps.needsInactivityWatcher, true);
+    assert.deepEqual(
+      evaluateBackgroundReturnLock({
+        security: enabledPinSettings,
+        wasHidden: true,
+        visibilityState: 'visible',
+      }),
+      { lockApp: true, lockJournal: false }
+    );
+
+    // Per-user local security preference persistence check
+    const memStore = new Map();
+    const prevWindow = globalThis.window;
+    globalThis.window = {
+      localStorage: {
+        getItem: (k) => (memStore.has(k) ? memStore.get(k) : null),
+        setItem: (k, v) => { memStore.set(k, String(v)); },
+        removeItem: (k) => { memStore.delete(k); },
+      },
+    };
+    try {
+      const { saveLocalSecurityPreferences, loadLocalSecurityPreferences } =
+        await server.ssrLoadModule('/src/services/securityService.ts');
+      saveLocalSecurityPreferences('user-a', disabledPinSettings);
+      saveLocalSecurityPreferences('user-b', enabledPinSettings);
+      assert.equal(loadLocalSecurityPreferences('user-a').appPinHash, null);
+      assert.ok(loadLocalSecurityPreferences('user-b').appPinHash);
+    } finally {
+      globalThis.window = prevWindow;
+    }
+
+    console.log('5. Verifying Functional Audit invariants (migrations, completion dedup, midnight rollover, history, overdue/upcoming, calendar timeline)...');
+    const auditMigration = fs.readFileSync(
+      path.join(rootDir, 'supabase', 'migrations', '202612240001_bloom_audit_integrity_calendar.sql'),
+      'utf8'
+    );
+    assert.ok(auditMigration.includes('create table if not exists public.calendar_events'));
+    assert.ok(auditMigration.includes('alter table public.calendar_events enable row level security'));
+    assert.ok(auditMigration.includes('uq_habit_completions_user_habit_date'));
+    assert.ok(auditMigration.includes("notify pgrst, 'reload schema'"));
+
+    const { dedupeCompletions, toggleCompletionRecord } = await server.ssrLoadModule(
+      '/src/services/habitService.ts'
+    );
+    const deduped = dedupeCompletions([
+      { id: '1', habitId: 'h1', date: '2026-12-24', completedAt: '2026-12-24T08:00:00Z' },
+      { id: '2', habitId: 'h1', date: '2026-12-24', completedAt: '2026-12-24T08:01:00Z' },
+    ]);
+    assert.equal(deduped.length, 1);
+
+    const toggledOn = toggleCompletionRecord([], 'h1', '2026-12-24');
+    assert.equal(toggledOn.completed, true);
+    assert.equal(toggledOn.nextCompletions.length, 1);
+    const toggledOff = toggleCompletionRecord(toggledOn.nextCompletions, 'h1', '2026-12-24');
+    assert.equal(toggledOff.completed, false);
+    assert.equal(toggledOff.nextCompletions.length, 0);
+
+    const { msUntilNextLocalMidnight, isHabitScheduledOnDate: checkScheduledDate } =
+      await server.ssrLoadModule('/src/utils/date.ts');
+    const lateNight = new Date(2026, 11, 24, 23, 59, 50, 0);
+    const waitMs = msUntilNextLocalMidnight(lateNight);
+    assert.ok(waitMs >= 10_000 && waitMs <= 10_100, `Unexpected midnight delay: ${waitMs}`);
+
+    const brandNewHabit = {
+      id: 'h-new',
+      title: 'New Habit',
+      category: 'Academics',
+      icon: 'BookOpen',
+      color: 'violet',
+      frequency: 'daily',
+      weekdays: [0, 1, 2, 3, 4, 5, 6],
+      timeOfDay: 'Morning',
+      scheduledTime: '08:00',
+      startDate: '2026-12-24',
+      archived: false,
+      createdAt: '2026-12-24T10:00:00Z',
+    };
+    assert.equal(checkScheduledDate(brandNewHabit, '2026-12-23', new Date(2026, 11, 24)), false);
+    assert.equal(checkScheduledDate(brandNewHabit, '2026-12-24', new Date(2026, 11, 24)), true);
+
+    const archivedTodayHabit = {
+      ...brandNewHabit,
+      id: 'h-arch',
+      startDate: '2026-12-20',
+      archived: true,
+      archivedAt: '2026-12-24',
+    };
+    assert.equal(checkScheduledDate(archivedTodayHabit, '2026-12-23', new Date(2026, 11, 24)), true);
+    assert.equal(checkScheduledDate(archivedTodayHabit, '2026-12-24', new Date(2026, 11, 24)), false);
+
+    // Distinct habits with identical titles must NOT be merged
+    const { getDaySummary: calcDaySummary, getMonthStatistics: calcMonthStats } =
+      await server.ssrLoadModule('/src/services/analyticsService.ts');
+    const sameNameA = { ...brandNewHabit, id: 'h-dup-1', title: 'Hydrate', timeOfDay: 'Morning', scheduledTime: '08:00' };
+    const sameNameB = { ...brandNewHabit, id: 'h-dup-2', title: 'Hydrate', timeOfDay: 'Evening', scheduledTime: '20:00' };
+    const sameNameSummary = calcDaySummary(
+      [sameNameA, sameNameB],
+      [{ id: 'c1', habitId: 'h-dup-1', date: '2026-12-24', completedAt: '2026-12-24T08:05:00Z' }],
+      '2026-12-24',
+      new Date(2026, 11, 24)
+    );
+    assert.equal(sameNameSummary.scheduledCount, 2);
+    assert.equal(sameNameSummary.completedCount, 1);
+    assert.equal(sameNameSummary.completionRate, 50);
+
+    // Historical completions before archival remain preserved while Today's completions never reintroduce archived habits
+    const preservedArchivePreSummary = calcDaySummary(
+      [archivedTodayHabit],
+      [{ id: 'c-arch-pre', habitId: 'h-arch', date: '2026-12-23', completedAt: '2026-12-23T07:00:00Z' }],
+      '2026-12-23',
+      new Date(2026, 11, 24)
+    );
+    assert.equal(preservedArchivePreSummary.completedCount, 1);
+    assert.equal(preservedArchivePreSummary.completionRate, 100);
+
+    const archivedTodayExcludedSummary = calcDaySummary(
+      [archivedTodayHabit],
+      [{ id: 'c-arch-today', habitId: 'h-arch', date: '2026-12-24', completedAt: '2026-12-24T07:00:00Z' }],
+      '2026-12-24',
+      new Date(2026, 11, 24)
+    );
+    assert.equal(archivedTodayExcludedSummary.scheduledCount, 0);
+    assert.equal(archivedTodayExcludedSummary.completedCount, 0);
+
+    // Future month must have 0% and exclude future dates
+    const futureMonthStats = calcMonthStats(
+      [brandNewHabit],
+      [],
+      new Date(2027, 0, 15),
+      new Date(2026, 11, 24)
+    );
+    assert.equal(futureMonthStats.totalScheduled, 0);
+    assert.equal(futureMonthStats.completionRate, 0);
+
+    // Upcoming vs Overdue Dashboard selection & Calendar timeline grouping
+    const {
+      selectDashboardHighlightTask,
+      isHabitOverdueToday,
+      getTimelinePeriodBucket,
+    } = await server.ssrLoadModule('/src/utils/scheduling.ts');
+
+    const morningRoutine = { ...brandNewHabit, id: 'h-morn-1', title: 'Morning Tea', scheduledTime: '08:00', timeOfDay: 'Morning' };
+    const eveningRoutine = { ...brandNewHabit, id: 'h-eve-1', title: 'Evening Walk', scheduledTime: '19:15', timeOfDay: 'Evening' };
+    assert.equal(isHabitOverdueToday(morningRoutine, '16:18'), true);
+    assert.equal(isHabitOverdueToday(eveningRoutine, '16:18'), false);
+
+    const afternoonHighlight = selectDashboardHighlightTask([morningRoutine, eveningRoutine], [], '16:18');
+    assert.equal(afternoonHighlight?.title, 'Evening Walk');
+    assert.equal(afternoonHighlight?.isOverdue, false);
+    assert.equal(afternoonHighlight?.overdueCount, 1);
+
+    const lateNightHighlight = selectDashboardHighlightTask([morningRoutine, eveningRoutine], [], '21:30');
+    assert.equal(lateNightHighlight?.title, 'Morning Tea');
+    assert.equal(lateNightHighlight?.isOverdue, true);
+
+    assert.equal(getTimelinePeriodBucket('08:00', 'Morning', false), 'Morning');
+    assert.equal(getTimelinePeriodBucket('14:30', 'Afternoon', false), 'Afternoon');
+    assert.equal(getTimelinePeriodBucket('19:15', 'Evening', false), 'Evening');
+    assert.equal(getTimelinePeriodBucket('23:50', 'Anytime', true), 'Anytime');
+
+    // Progressive Interactive My Room checks (migration, artwork assets, 70% rule & monotonic stage)
+    const roomSql = fs.readFileSync(
+      path.join(rootDir, 'supabase', 'migrations', '202612240002_bloom_progressive_room.sql'),
+      'utf8'
+    );
+    assert.match(roomSql, /add column if not exists profile_gender/i);
+    assert.match(roomSql, /add column if not exists room_theme/i);
+    assert.match(roomSql, /add column if not exists room_unlocked_stage/i);
+    assert.match(roomSql, /add column if not exists room_successful_days/i);
+    assert.match(roomSql, /notify pgrst,\s*'reload schema'/i);
+
+    for (const theme of ['astronomy', 'floral']) {
+      for (const stage of [1, 2, 3]) {
+        const assetPath = path.join(rootDir, 'public', 'assets', 'rooms', `${theme}-stage-${stage}.jpg`);
+        assert.equal(fs.existsSync(assetPath), true, `Missing artwork ${assetPath}`);
+        assert.ok(fs.statSync(assetPath).size > 50000, `Artwork unexpectedly small: ${assetPath}`);
+      }
+    }
+
+    const { resolveDefaultRoomThemeForGender } = await server.ssrLoadModule(
+      '/src/services/workspaceDefaults.ts'
+    );
+    assert.equal(resolveDefaultRoomThemeForGender('male'), 'astronomy');
+    assert.equal(resolveDefaultRoomThemeForGender('female'), 'floral');
+
+    const {
+      calculateRoomProgression,
+      buildRoomCompanionMessages,
+      PROGRESSIVE_ROOM_HOTSPOTS,
+    } = await server.ssrLoadModule('/src/services/roomProgression.ts');
+    assert.equal(PROGRESSIVE_ROOM_HOTSPOTS.length, 7);
+
+    // 10 habits: 7/10 = 70% counts; 3 habits: 2/3 = 66.67% does NOT count; 0 scheduled ignored; future ignored
+    const tenHabits = Array.from({ length: 10 }, (_, idx) => ({
+      ...brandNewHabit,
+      id: `room-h-${idx}`,
+      frequency: 'daily',
+      startDate: '2026-12-01',
+    }));
+    const roomRefDate = new Date(2026, 11, 10); // Dec 10, 2026
+    const day1Exact70 = Array.from({ length: 7 }, (_, idx) => ({
+      id: `c-d1-${idx}`,
+      habitId: `room-h-${idx}`,
+      date: '2026-12-01',
+      completedAt: '2026-12-01T10:00:00.000Z',
+    }));
+    // Dec 2: only 6/10 (60%) -> should NOT count
+    const day2Below70 = Array.from({ length: 6 }, (_, idx) => ({
+      id: `c-d2-${idx}`,
+      habitId: `room-h-${idx}`,
+      date: '2026-12-02',
+      completedAt: '2026-12-02T10:00:00.000Z',
+    }));
+    // Future Dec 20: should NOT count even with completions
+    const futureCompletions = Array.from({ length: 10 }, (_, idx) => ({
+      id: `c-fut-${idx}`,
+      habitId: `room-h-${idx}`,
+      date: '2026-12-20',
+      completedAt: '2026-12-20T10:00:00.000Z',
+    }));
+    const progStage1 = calculateRoomProgression(
+      tenHabits,
+      [...day1Exact70, ...day2Below70, ...futureCompletions],
+      1,
+      roomRefDate
+    );
+    assert.equal(progStage1.successfulDays, 1);
+    assert.equal(progStage1.earnedStage, 1);
+    assert.equal(progStage1.unlockedStage, 1);
+
+    // Three habits, 2 completed -> 2/3 = 66.67% must NOT count
+    const threeHabits = tenHabits.slice(0, 3);
+    const twoOfThreeProg = calculateRoomProgression(
+      threeHabits,
+      [
+        { id: 'c3-1', habitId: 'room-h-0', date: '2026-12-05', completedAt: '2026-12-05T10:00:00.000Z' },
+        { id: 'c3-2', habitId: 'room-h-1', date: '2026-12-05', completedAt: '2026-12-05T10:00:00.000Z' },
+      ],
+      1,
+      new Date(2026, 11, 5)
+    );
+    assert.equal(twoOfThreeProg.successfulDays, 0);
+
+    // Monotonic stage preservation: persisted Stage 2 stays Stage 2 even if current streak/days are lower
+    const monotonicProg = calculateRoomProgression(
+      tenHabits,
+      day1Exact70,
+      2,
+      roomRefDate
+    );
+    assert.equal(monotonicProg.earnedStage, 1);
+    assert.equal(monotonicProg.unlockedStage, 2);
+
+    // Stage 2 (7 days) & Stage 3 (30 days) thresholds, plus excluding days with 0 scheduled habits
+    const stage3Start = new Date(2026, 10, 1); // Nov 1, 2026
+    const stage3Ref = new Date(2026, 11, 5); // Dec 5, 2026 (35 days window)
+    const weekdayHabit = {
+      ...brandNewHabit,
+      id: 'room-wd-1',
+      frequency: 'weekdays',
+      weekdays: [1, 2, 3, 4, 5], // Mon-Fri -> Sat/Sun have 0 scheduled habits & excluded
+      startDate: '2026-10-20',
+    };
+    const stage2Completions = [];
+    for (let d = 0; d < 7; d += 1) {
+      const dt = new Date(2026, 11, 1 + d);
+      const dk = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      stage2Completions.push({
+        id: `s2-${d}`,
+        habitId: 'room-h-0',
+        date: dk,
+        completedAt: `${dk}T09:00:00.000Z`,
+      });
+    }
+    const progStage2 = calculateRoomProgression(
+      [tenHabits[0]],
+      stage2Completions,
+      1,
+      new Date(2026, 11, 10)
+    );
+    assert.equal(progStage2.successfulDays, 7);
+    assert.equal(progStage2.earnedStage, 2);
+    assert.equal(progStage2.unlockedStage, 2);
+
+    const stage3Completions = [];
+    for (let i = 0; i < 30; i += 1) {
+      const dt = new Date(stage3Start.getTime());
+      dt.setDate(stage3Start.getDate() + i);
+      const dk = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      stage3Completions.push({
+        id: `s3-${i}`,
+        habitId: 'room-h-0',
+        date: dk,
+        completedAt: `${dk}T09:00:00.000Z`,
+      });
+    }
+    const progStage3 = calculateRoomProgression(
+      [tenHabits[0]],
+      stage3Completions,
+      2,
+      stage3Ref
+    );
+    assert.equal(progStage3.successfulDays, 30);
+    assert.equal(progStage3.earnedStage, 3);
+    assert.equal(progStage3.unlockedStage, 3);
+
+    const noHabitProg = calculateRoomProgression([], [], 2, stage3Ref);
+    assert.equal(noHabitProg.unlockedStage, 2);
+    const zeroScheduledDayCheck = calculateRoomProgression(
+      [weekdayHabit],
+      [],
+      1,
+      new Date(2026, 11, 5) // Saturday -> 0 scheduled
+    );
+    assert.equal(zeroScheduledDayCheck.todayScheduledCount, 0);
+    assert.equal(zeroScheduledDayCheck.todayCountsAsSuccessful, false);
+
+    const messages = buildRoomCompanionMessages({
+      preferredName: 'Rupali',
+      companionName: 'Mira',
+      progression: progStage2,
+      currentHour: 17,
+      currentStreak: 4,
+    });
+    assert.ok(messages.length >= 2);
+    assert.ok(messages.some((m) => m.includes('Rupali') || m.includes('Stage 2')));
+
+    // Bloom v1 Final consolidation, idempotent habit keys, diagnostic SQL, and Vercel checks
+    const finalSql = fs.readFileSync(
+      path.join(rootDir, 'supabase', 'migrations', 'bloom_v1_final.sql'),
+      'utf8'
+    );
+    for (const requiredPattern of [
+      /create table if not exists public\.profiles/i,
+      /create table if not exists public\.habits/i,
+      /create table if not exists public\.habit_completions/i,
+      /create table if not exists public\.journal_entries/i,
+      /create table if not exists public\.calendar_events/i,
+      /create table if not exists public\.goals/i,
+      /add column if not exists client_key text/i,
+      /uq_habits_user_client_key/i,
+      /uq_habit_completions_user_habit_date/i,
+      /add column if not exists room_unlocked_stage/i,
+      /notify pgrst,\s*'reload schema'/i,
+    ]) {
+      assert.match(finalSql, requiredPattern, `bloom_v1_final.sql missing ${requiredPattern}`);
+    }
+    assert.equal(/\b(drop table|truncate|delete from public\.)/i.test(finalSql), false);
+
+    const diagSql = fs.readFileSync(
+      path.join(rootDir, 'supabase', 'diagnostics', 'find_duplicate_habits.sql'),
+      'utf8'
+    );
+    assert.match(diagSql, /select/i);
+    assert.equal(/\b(delete|update|insert|drop|truncate|alter)\b/i.test(diagSql), false);
+
+    const vercelConfig = JSON.parse(
+      fs.readFileSync(path.join(rootDir, 'vercel.json'), 'utf8')
+    );
+    assert.equal(vercelConfig.outputDirectory, 'dist');
+    assert.ok(Array.isArray(vercelConfig.rewrites) && vercelConfig.rewrites.length >= 1);
+
+    const {
+      dedupeHabitsById,
+      buildOnboardingHabitClientKey,
+      createHabitClientKey,
+    } = await server.ssrLoadModule('/src/services/habitService.ts');
+
+    assert.equal(
+      buildOnboardingHabitClientKey('Morning Pages & Warm Tea'),
+      'onboarding:morning-pages-warm-tea'
+    );
+    assert.notEqual(createHabitClientKey(), createHabitClientKey());
+
+    const sameIdDeduped = dedupeHabitsById([
+      { ...brandNewHabit, id: 'h-dup-1', title: 'Morning Tea' },
+      { ...brandNewHabit, id: 'h-dup-1', title: 'Morning Tea' },
+      { ...brandNewHabit, id: 'h-dup-2', title: 'Morning Tea' },
+    ]);
+    // Same ID merged (2 entries, NOT 1): never hides distinct DB rows sharing a title!
+    assert.equal(sameIdDeduped.length, 2);
+
+    // Archived habit exclusion on Today & Future even with completions, while preserving pre-archival history
+    const {
+      getHabitsForDateWithHistory: getHabitsHistArch,
+      getDaySummary: getDaySummaryArch,
+      buildCompletionLookup: buildLookupArch,
+    } = await server.ssrLoadModule('/src/services/analyticsService.ts');
+    const archRefDate = new Date(2026, 11, 24);
+    const activeSameName = {
+      ...brandNewHabit,
+      id: 'act-1',
+      title: 'Morning Tea',
+      startDate: '2026-12-20',
+      archived: false,
+    };
+    const archivedSameName = {
+      ...brandNewHabit,
+      id: 'arch-dup-1',
+      title: 'Morning Tea',
+      startDate: '2026-12-20',
+      archived: true,
+      archivedAt: '2026-12-24',
+    };
+    const archivedNullCutoff = {
+      ...brandNewHabit,
+      id: 'arch-null-1',
+      title: 'Morning Tea Copy',
+      startDate: '2026-12-20',
+      archived: true,
+      archivedAt: undefined,
+    };
+    const archivedUtcAhead = {
+      ...brandNewHabit,
+      id: 'arch-utc-1',
+      title: 'Morning Tea UTC',
+      startDate: '2026-12-20',
+      archived: true,
+      archivedAt: '2026-12-25',
+    };
+    const archTestHabits = [
+      activeSameName,
+      archivedSameName,
+      archivedNullCutoff,
+      archivedUtcAhead,
+    ];
+    const archCompletions = [
+      // Completed today before archival (must NOT reintroduce archived habits today)
+      { id: 'c-t1', habitId: 'arch-dup-1', date: '2026-12-24', completedAt: '2026-12-24T08:00:00Z' },
+      { id: 'c-t2', habitId: 'arch-null-1', date: '2026-12-24', completedAt: '2026-12-24T08:05:00Z' },
+      { id: 'c-t3', habitId: 'arch-utc-1', date: '2026-12-24', completedAt: '2026-12-24T08:10:00Z' },
+      // Completed yesterday before archival (must preserve historical completion)
+      { id: 'c-y1', habitId: 'act-1', date: '2026-12-23', completedAt: '2026-12-23T08:00:00Z' },
+      { id: 'c-y2', habitId: 'arch-dup-1', date: '2026-12-23', completedAt: '2026-12-23T08:01:00Z' },
+    ];
+    const archLookup = buildLookupArch(archCompletions);
+
+    const todayWithHist = getHabitsHistArch(
+      archTestHabits,
+      archLookup,
+      '2026-12-24',
+      archRefDate
+    );
+    assert.deepEqual(todayWithHist.map((h) => h.id), ['act-1']);
+
+    const todaySummaryArch = getDaySummaryArch(
+      archTestHabits,
+      archCompletions,
+      '2026-12-24',
+      archRefDate,
+      archLookup
+    );
+    assert.equal(todaySummaryArch.scheduledCount, 1);
+    assert.equal(todaySummaryArch.completedCount, 0);
+    assert.equal(todaySummaryArch.completionRate, 0);
+
+    const futureWithHist = getHabitsHistArch(
+      archTestHabits,
+      archLookup,
+      '2026-12-26',
+      archRefDate
+    );
+    assert.deepEqual(futureWithHist.map((h) => h.id), ['act-1']);
+
+    const yesterdayWithHist = getHabitsHistArch(
+      archTestHabits,
+      archLookup,
+      '2026-12-23',
+      archRefDate
+    );
+    assert.equal(yesterdayWithHist.length, 4);
+    const yesterdaySummaryArch = getDaySummaryArch(
+      archTestHabits,
+      archCompletions,
+      '2026-12-23',
+      archRefDate,
+      archLookup
+    );
+    assert.equal(yesterdaySummaryArch.completedCount, 2);
+
     console.log('ALL_PHASE2_LOCAL_VERIFICATION_PASSED');
   } finally {
     await server.close();

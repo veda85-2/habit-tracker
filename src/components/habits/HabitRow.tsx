@@ -29,6 +29,8 @@ interface HabitRowProps {
   habit: Habit;
   completed?: boolean;
   canToggle?: boolean;
+  isOverdue?: boolean;
+  showQuickArchiveAction?: boolean;
   currentStreak?: number;
   completionRate?: number;
   onToggle?: () => void;
@@ -41,6 +43,8 @@ export function HabitRow({
   habit,
   completed = false,
   canToggle = false,
+  isOverdue = false,
+  showQuickArchiveAction = false,
   currentStreak,
   completionRate,
   onToggle,
@@ -116,6 +120,11 @@ export function HabitRow({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 sm:justify-end sm:gap-2 shrink-0">
+              {isOverdue && !completed && canToggle && (
+                <span className="inline-flex items-center rounded-full bg-[#FF686B]/18 px-2 py-0.5 text-[10px] font-bold text-[#D93D43]">
+                  Overdue
+                </span>
+              )}
               <span className="text-[11px] sm:text-xs font-medium text-[var(--text-muted)]">
                 {scheduleLabel}
               </span>
@@ -138,6 +147,28 @@ export function HabitRow({
             )}
           />
         </button>
+
+        {showQuickArchiveAction && onArchiveToggle && (
+          <button
+            type="button"
+            onClick={onArchiveToggle}
+            aria-label={habit.archived ? `Restore ${habit.title}` : `Archive ${habit.title}`}
+            title={habit.archived ? 'Restore habit' : 'Archive habit'}
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-warm)] bg-[var(--bg-subtle)]/70 px-2.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)] hover:bg-[var(--violet-soft)] hover:text-[var(--violet-deep)] transition-colors cursor-pointer"
+          >
+            {habit.archived ? (
+              <>
+                <ArchiveRestore className="h-3 w-3 shrink-0" />
+                <span className="hidden sm:inline">Restore</span>
+              </>
+            ) : (
+              <>
+                <Archive className="h-3 w-3 shrink-0" />
+                <span className="hidden sm:inline">Archive</span>
+              </>
+            )}
+          </button>
+        )}
       </div>
 
       <AnimatePresence initial={false}>

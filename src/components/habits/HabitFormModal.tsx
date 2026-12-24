@@ -19,7 +19,9 @@ import {
   HABIT_ICON_LIST,
   getHabitIconComponent,
 } from '../../utils/colors';
-import { WEEKDAY_SHORT_LABELS, getTodayKey } from '../../utils/date';
+import { useApp } from '../../contexts/AppContext';
+import { createHabitClientKey } from '../../services/habitService';
+import { WEEKDAY_SHORT_LABELS } from '../../utils/date';
 import { findDuplicateActiveHabit, formatClockLabel } from '../../utils/scheduling';
 import { validateHabitForm } from '../../utils/validation';
 import { Button } from '../ui/Button';
@@ -43,6 +45,7 @@ export function HabitFormModal({
   initialHabit,
   existingHabits = [],
 }: HabitFormModalProps) {
+  const { todayKey } = useApp();
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState<HabitCategory>('Personal Development');
@@ -52,19 +55,21 @@ export function HabitFormModal({
   const [weekdays, setWeekdays] = useState<Weekday[]>([1, 2, 3, 4, 5]);
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('Morning');
   const [scheduledTime, setScheduledTime] = useState<string>('');
-  const [startDate, setStartDate] = useState(getTodayKey());
+  const [startDate, setStartDate] = useState(todayKey);
   const [reminderEnabled, setReminderEnabled] = useState(false);
   const [reminderTime, setReminderTime] = useState('16:00');
   const [reminderWeekdays, setReminderWeekdays] = useState<Weekday[]>([0, 1, 2, 3, 4, 5, 6]);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const submitLockRef = useRef(false);
+  const sessionClientKeyRef = useRef<string>(createHabitClientKey());
 
   useEffect(() => {
     if (!open) {
       submitLockRef.current = false;
       return;
     }
+    sessionClientKeyRef.current = createHabitClientKey();
     if (initialHabit) {
       setTitle(initialHabit.title);
       setDescription(initialHabit.description ?? '');
@@ -94,7 +99,7 @@ export function HabitFormModal({
       setWeekdays([1, 2, 3, 4, 5]);
       setTimeOfDay('Morning');
       setScheduledTime('');
-      setStartDate(getTodayKey());
+      setStartDate(todayKey);
       setReminderEnabled(false);
       setReminderTime('08:30');
       setReminderWeekdays([0, 1, 2, 3, 4, 5, 6]);
@@ -102,7 +107,7 @@ export function HabitFormModal({
     setErrors({});
     setSaving(false);
     submitLockRef.current = false;
-  }, [open, initialHabit]);
+  }, [open, initialHabit, todayKey]);
 
   const toggleWeekday = (day: Weekday) => {
     setWeekdays((prev) =>
@@ -153,6 +158,7 @@ export function HabitFormModal({
     setSaving(true);
     try {
       await onSave({
+        clientKey: initialHabit ? initialHabit.clientKey : sessionClientKeyRef.current,
         title: title.trim(),
         description: description.trim() || undefined,
         category,

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BarChart3,
   BookOpenText,
   CalendarDays,
@@ -11,9 +12,11 @@ import {
   Home,
   LayoutGrid,
   Lock,
+  RefreshCw,
   Settings,
   Sparkles,
   Timer,
+  X,
 } from 'lucide-react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { BloomLogo } from '../components/botanical/BotanicalIllustrations';
@@ -21,6 +24,7 @@ import { OfflineBanner } from '../components/pwa/OfflineBanner';
 import { ToastContainer } from '../components/ui/ToastContainer';
 import { useApp } from '../contexts/AppContext';
 import { useAuth } from '../contexts/AuthContext';
+import { applyAppUpdate, dismissAppUpdateNotice, usePwa } from '../lib/pwa';
 import { cn } from '../utils/cn';
 
 const PRIMARY_NAV_ITEMS = [
@@ -42,8 +46,17 @@ const SECONDARY_NAV_ITEMS = [
 
 export function AppLayout() {
   const location = useLocation();
-  const { profile, companionProgression, security, lockAppNow } = useApp();
+  const {
+    profile,
+    companionProgression,
+    security,
+    lockAppNow,
+    syncError,
+    dismissSyncError,
+    retryWorkspaceLoad,
+  } = useApp();
   const { mode, enterDemoMode, supabaseConfigured } = useAuth();
+  const pwa = usePwa();
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
 
@@ -78,6 +91,68 @@ export function AppLayout() {
   return (
     <div className="min-h-dvh bg-[var(--bg-canvas)] flex flex-col">
       <OfflineBanner />
+      {pwa.needRefresh && !pwa.updateDismissed && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="border-b border-[#762BEE]/25 bg-[var(--violet-soft)] px-4 py-2 text-xs text-[var(--violet-deep)]"
+        >
+          <div className="bloom-shell-frame flex items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-2 font-semibold min-w-0">
+              <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#762BEE]" />
+              <span className="truncate">A new version of Bloom is ready.</span>
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void applyAppUpdate()}
+                className="inline-flex items-center gap-1 rounded-full bg-[#762BEE] px-3 py-1 text-[11px] font-bold text-[#FFF9FC] hover:bg-[#6420D6] cursor-pointer"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>Refresh to update</span>
+              </button>
+              <button
+                type="button"
+                onClick={dismissAppUpdateNotice}
+                aria-label="Dismiss update prompt"
+                className="rounded-full p-1 hover:bg-black/5 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {syncError && (
+        <div
+          role="alert"
+          className="border-b border-[#FF686B]/30 bg-[var(--coral-soft)] px-4 py-2 text-xs text-[var(--coral-deep)]"
+        >
+          <div className="bloom-shell-frame flex items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-2 font-medium min-w-0">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{syncError}</span>
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={retryWorkspaceLoad}
+                className="font-bold underline underline-offset-2 cursor-pointer"
+              >
+                Retry sync
+              </button>
+              <button
+                type="button"
+                onClick={dismissSyncError}
+                aria-label="Dismiss sync warning"
+                className="rounded-full p-1 hover:bg-black/5 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Top Navigation Shell (Hidden cleanly in immersive My Room mode) */}
       {!isRoomRoute && (

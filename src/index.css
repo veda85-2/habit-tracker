@@ -216,6 +216,21 @@
   }
 }
 
+/* Exact 16:9 interactive room composition preventing cropping or warping across devices */
+.bloom-room-stage {
+  aspect-ratio: 16 / 9;
+  height: clamp(300px, 62dvh, 470px);
+  width: auto;
+}
+
+@media (min-width: 768px) {
+  .bloom-room-stage {
+    height: auto;
+    width: min(100%, calc(100dvh * 16 / 9));
+    max-height: 100dvh;
+  }
+}
+
 .bloom-journal-measure {
   max-width: 68ch;
 }
@@ -298,6 +313,17 @@
   0% { transform: translate3d(0, 6px, 0) scale(0.85); opacity: 0; }
   35% { opacity: 0.45; }
   100% { transform: translate3d(6px, -28px, 0) scale(1.3); opacity: 0; }
+}
+
+@keyframes bloomSunMote {
+  0%, 100% { transform: translate3d(0, 0, 0) scale(0.95); opacity: 0.16; }
+  45% { transform: translate3d(10px, -14px, 0) scale(1.18); opacity: 0.58; }
+  75% { transform: translate3d(-4px, -22px, 0) scale(1); opacity: 0.34; }
+}
+
+@keyframes bloomCityTwinkle {
+  0%, 100% { opacity: 0.12; transform: scale(0.85); }
+  50% { opacity: 0.82; transform: scale(1.15); }
 }
 
 /* Pause background wallpaper & idle animations cleanly when tab is hidden */

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, Plus, Sparkles, X } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
@@ -14,7 +14,12 @@ import {
   HABIT_CATEGORIES,
   type HabitCategory,
   type HabitDraft,
+  type ProfileGender,
+  type ProgressiveRoomTheme,
 } from '../types';
+import { PROGRESSIVE_ROOM_THEMES } from '../services/roomProgression';
+import { buildOnboardingHabitClientKey } from '../services/habitService';
+import { resolveDefaultRoomThemeForGender } from '../services/workspaceDefaults';
 import { cn } from '../utils/cn';
 import { CATEGORY_DEFAULT_COLOR } from '../utils/colors';
 import { getTodayKey } from '../utils/date';
@@ -28,7 +33,7 @@ const GOAL_SUGGESTIONS = [
   'Track coding & problem-solving practice',
 ];
 
-const STARTER_HABITS: Array<HabitDraft & { id: string }> = [
+const STARTER_HABITS: Array<Omit<HabitDraft, 'startDate'> & { id: string }> = [
   {
     id: 'starter-1',
     title: 'Morning Pages & Warm Tea',
@@ -39,7 +44,6 @@ const STARTER_HABITS: Array<HabitDraft & { id: string }> = [
     frequency: 'daily',
     weekdays: [0, 1, 2, 3, 4, 5, 6],
     timeOfDay: 'Morning',
-    startDate: getTodayKey(),
   },
   {
     id: 'starter-2',
@@ -51,7 +55,6 @@ const STARTER_HABITS: Array<HabitDraft & { id: string }> = [
     frequency: 'weekdays',
     weekdays: [1, 2, 3, 4, 5],
     timeOfDay: 'Morning',
-    startDate: getTodayKey(),
   },
   {
     id: 'starter-3',
@@ -63,7 +66,6 @@ const STARTER_HABITS: Array<HabitDraft & { id: string }> = [
     frequency: 'weekdays',
     weekdays: [1, 3, 5],
     timeOfDay: 'Afternoon',
-    startDate: getTodayKey(),
   },
   {
     id: 'starter-4',
@@ -75,7 +77,6 @@ const STARTER_HABITS: Array<HabitDraft & { id: string }> = [
     frequency: 'daily',
     weekdays: [0, 1, 2, 3, 4, 5, 6],
     timeOfDay: 'Afternoon',
-    startDate: getTodayKey(),
   },
   {
     id: 'starter-5',
@@ -87,7 +88,6 @@ const STARTER_HABITS: Array<HabitDraft & { id: string }> = [
     frequency: 'daily',
     weekdays: [0, 1, 2, 3, 4, 5, 6],
     timeOfDay: 'Evening',
-    startDate: getTodayKey(),
   },
 ];
 
@@ -97,12 +97,26 @@ export function OnboardingPage() {
   const { enterDemoMode, supabaseConfigured } = useAuth();
 
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  const nameEditedRef = useRef(false);
   const [preferredName, setPreferredName] = useState(() =>
     profile.preferredName && profile.preferredName !== 'Friend' ? profile.preferredName : ''
+  );
+  const [profileGender, setProfileGender] = useState<ProfileGender>(
+    profile.profileGender ?? 'unspecified'
+  );
+  const [roomTheme, setRoomTheme] = useState<ProgressiveRoomTheme>(
+    profile.roomTheme ?? 'floral'
   );
   const [nameError, setNameError] = useState('');
   const [saving, setSaving] = useState(false);
   const finishLockRef = useRef(false);
+
+  useEffect(() => {
+    if (nameEditedRef.current) return;
+    if (profile.preferredName && profile.preferredName !== 'Friend') {
+      setPreferredName((prev) => (prev.trim() ? prev : profile.preferredName));
+    }
+  }, [profile.preferredName]);
 
   const [selectedGoals, setSelectedGoals] = useState<string[]>([
     'Build deep daily study focus',
@@ -184,20 +198,33 @@ export function OnboardingPage() {
 
   const handleFinish = async () => {
     if (finishLockRef.current) return;
+    if (supabaseConfigured && profile.onboardingCompleted) {
+      navigate('/dashboard', { replace: true });
+      return;
+    }
     finishLockRef.current = true;
 
     const freshStartDate = getTodayKey();
     const seen = new Set<string>();
     const chosenStarters: HabitDraft[] = STARTER_HABITS.filter((h) =>
       selectedStarterIds.includes(h.id)
-    ).map(({ id: _id, ...rest }) => ({ ...rest, startDate: freshStartDate }));
+    ).map(({ id: _id, ...rest }) => ({
+      ...rest,
+      startDate: freshStartDate,
+      clientKey: buildOnboardingHabitClientKey(rest.title),
+    }));
 
-    const uniqueDrafts = [...customHabits, ...chosenStarters].filter((draft) => {
-      const normalized = draft.title.trim().replace(/\s+/g, ' ').toLowerCase();
-      if (!normalized || seen.has(normalized)) return false;
-      seen.add(normalized);
-      return true;
-    });
+    const uniqueDrafts = [...customHabits, ...chosenStarters]
+      .filter((draft) => {
+        const normalized = draft.title.trim().replace(/\s+/g, ' ').toLowerCase();
+        if (!normalized || seen.has(normalized)) return false;
+        seen.add(normalized);
+        return true;
+      })
+      .map((draft) => ({
+        ...draft,
+        clientKey: draft.clientKey ?? buildOnboardingHabitClientKey(draft.title),
+      }));
 
     setSaving(true);
     try {
@@ -207,6 +234,8 @@ export function OnboardingPage() {
         focusCategories: selectedCategories,
         initialHabits: uniqueDrafts,
         includeSampleHistory: supabaseConfigured ? false : includeSampleHistory,
+        profileGender,
+        roomTheme,
       });
       if (!supabaseConfigured) {
         enterDemoMode();
@@ -274,6 +303,7 @@ export function OnboardingPage() {
                 placeholder="e.g., Clara, Maya, Elena..."
                 value={preferredName}
                 onChange={(e) => {
+                  nameEditedRef.current = true;
                   setPreferredName(e.target.value);
                   if (nameError) setNameError('');
                 }}
@@ -286,6 +316,89 @@ export function OnboardingPage() {
                   Preview: <span className="font-editorial font-semibold">Good morning, {preferredName.trim()}.</span>
                 </div>
               )}
+
+              {/* Progressive Room Sanctuary Selection */}
+              <div className="space-y-3 pt-2 border-t border-[var(--border-warm)]">
+                <div className="space-y-1">
+                  <span className="block text-xs font-semibold tracking-wide text-[var(--text-secondary)]">
+                    Profile &amp; My Room companion
+                  </span>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Your room evolves across 3 stages as you complete habits. You can change this anytime in Settings.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'female', label: 'Female', hint: 'Floral room' },
+                      { id: 'male', label: 'Male', hint: 'Astronomy room' },
+                      { id: 'unspecified', label: 'Prefer not to say', hint: 'Choose either room' },
+                    ] as Array<{ id: ProfileGender; label: string; hint: string }>
+                  ).map((opt) => {
+                    const selected = profileGender === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => {
+                          setProfileGender(opt.id);
+                          if (opt.id !== 'unspecified') {
+                            setRoomTheme(resolveDefaultRoomThemeForGender(opt.id));
+                          }
+                        }}
+                        className={cn(
+                          'rounded-2xl border px-3.5 py-2.5 text-left transition-all cursor-pointer',
+                          selected
+                            ? 'border-[#762BEE] bg-[var(--violet-soft)]/70 ring-1 ring-[#762BEE]/40'
+                            : 'border-[var(--border-warm)] bg-[var(--bg-card)] hover:bg-[var(--bg-subtle)]/50'
+                        )}
+                      >
+                        <p className="text-xs sm:text-sm font-bold text-[var(--text-strong)]">
+                          {opt.label}
+                        </p>
+                        <p className="text-[11px] text-[var(--text-secondary)]">{opt.hint}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {profileGender === 'unspecified' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    {(['floral', 'astronomy'] as ProgressiveRoomTheme[]).map((themeId) => {
+                      const def = PROGRESSIVE_ROOM_THEMES[themeId];
+                      const active = roomTheme === themeId;
+                      return (
+                        <button
+                          key={themeId}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => setRoomTheme(themeId)}
+                          className={cn(
+                            'group overflow-hidden rounded-2xl border text-left transition-all cursor-pointer',
+                            active
+                              ? 'border-[#762BEE] ring-2 ring-[#762BEE]/45 bg-[var(--violet-soft)]/50'
+                              : 'border-[var(--border-warm)] bg-[var(--bg-card)] hover:border-[#762BEE]/35'
+                          )}
+                        >
+                          <div className="aspect-[16/9] w-full overflow-hidden bg-[#160D30]">
+                            <img
+                              src={def.stageImages[1]}
+                              alt={def.name}
+                              className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                            />
+                          </div>
+                          <div className="p-3 space-y-0.5">
+                            <p className="text-xs font-bold text-[var(--text-strong)]">{def.name}</p>
+                            <p className="text-[11px] text-[var(--text-secondary)]">{def.companionSummary}</p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
